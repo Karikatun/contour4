@@ -106,6 +106,105 @@ namespace Contour4.NativeRaid.Runtime
 
         internal Material Timber(int row) => row == 0 ? weatheredTimber : timber;
 
+        internal void ApplyRolled(Transform room, bool direct)
+        {
+            foreach (Transform part in room)
+            {
+                if (part.name.StartsWith("broken-shell-", StringComparison.Ordinal) ||
+                    part.name.StartsWith("entry-wall-", StringComparison.Ordinal) ||
+                    part.name is RaidQuotaBridgeRoom.Screen or RaidQuotaBridgeRoom.ScreenReturn)
+                    part.GetComponent<MeshRenderer>().sharedMaterial = concrete;
+                else if (part.name == "shaft-bottom")
+                    part.GetComponent<MeshRenderer>().sharedMaterial = footing;
+            }
+            FinishPhysicalFragment(room.Find(RaidQuotaBridgeRoom.EntryDeck));
+            FinishPhysicalFragment(room.Find(RaidQuotaBridgeRoom.Dock));
+
+            var sections = RaidQuotaBridgeRoom.Sections(direct);
+            var strips = new MeshBatch(SteelTileMeters);
+            float distance = 0;
+            float nextJoint = .60f;
+            for (int i = 1; i < sections.Length; i++)
+            {
+                Vector3 point = RaidPlan.Vector(sections[i].Position);
+                distance += Vector3.Distance(point, RaidPlan.Vector(sections[i - 1].Position));
+                if (distance < nextJoint) continue;
+                var up = RaidPlan.Vector(sections[i].Up);
+                var forward = RaidPlan.Vector(sections[i].Forward);
+                var right = RaidPlan.Vector(sections[i].Right);
+                // Follow the local deck cross section inside both walking edges.
+                Vector3 center = point + .003f * up;
+                Vector3 span = .87f * right;
+                Vector3 halfJoint = .019f * forward;
+                strips.Quad(center - span - halfJoint, center + span - halfJoint,
+                    center + span + halfJoint, center - span + halfJoint, up, mapped: true);
+                nextJoint += .72f;
+            }
+            Publish(room, strips, "Rolled bridge steel tread joints", middle);
+
+            float far = direct ? 28.6f : 16f;
+            var backdrop = new MeshBatch();
+            backdrop.Quad(new Vector3(.28f, -7.72f, -8.67f), new Vector3(far - .25f, -7.72f, -8.67f),
+                new Vector3(far - .25f, 5.75f, -8.67f), new Vector3(.28f, 5.75f, -8.67f),
+                Vector3.forward, panel: 0);
+            Publish(room, backdrop, "Cool industrial panorama", sky);
+            var slabs = new MeshBatch();
+            var ribs = new MeshBatch(SteelTileMeters);
+            var damagedFrame = new MeshBatch(SteelTileMeters);
+            for (int i = 0; i < 5; i++)
+            {
+                // A collapsed bank and exposed rebar below both approaches and outside the native shaft.
+                float x = 5.1f + .15f * i * (far - 5.1f);
+                float z = i % 2 == 0 ? -6.9f : -4.6f;
+                var center = new Vector3(x, -2.65f - i * .42f, z);
+                slabs.Slab(center, new Vector3(2.4f, .62f, 1.68f), Quaternion.Euler(26f - 9 * i, 16f + i * 24f,
+                    (i % 2 == 0 ? -1 : 1) * 12f), i + 3, exposeCuts: true);
+                ribs.Beam(center, center + new Vector3(.78f, -.85f, .46f), .026f, .026f);
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                float x = 3.25f + (far - 4f) * i / 3f;
+                var pier = new Vector3(x, 1.8f - .30f * i, -7.55f);
+                slabs.Slab(pier, new Vector3(2.45f, 4.60f - .50f * i, .76f),
+                    Quaternion.Euler(2f, -12f * i, 13f - i * 7f), i + 7, vertical: true, exposeCuts: true);
+                ribs.Beam(pier + new Vector3(.25f, 1.7f, .28f), pier + new Vector3(.95f, 2.80f, .36f), .029f, .029f);
+                ribs.Beam(pier + new Vector3(.64f, 1.2f, .29f), pier + new Vector3(1.1f, 2.25f, .41f), .025f, .025f);
+                damagedFrame.Beam(pier + new Vector3(-.55f, -5.55f, -.48f),
+                    pier + new Vector3(.65f, 3.25f, -.16f), .23f, .32f);
+            }
+            Publish(room, slabs, "Fallen aggregate bank", concrete, spall);
+            Publish(room, ribs, "Exposed reinforcement", rust);
+            Publish(room, damagedFrame, "Collapsed outer service frame", middle);
+
+            var end = sections[sections.Length - 1];
+            var mid = sections[sections.Length / 2];
+            Vector3 midpoint = RaidPlan.Vector(mid.Position);
+            Vector3 fixture = midpoint + 3.6f * RaidPlan.Vector(mid.Up) - 1.8f * RaidPlan.Vector(mid.Right);
+            Vector3 landing = RaidPlan.Vector(end.Position);
+            Vector3 dockUp = RaidPlan.Vector(end.Up);
+            Vector3 dockForward = RaidPlan.Vector(end.Forward);
+            WorkLamp(room, "Bridge approach", new Vector3(1.4f, 3.72f, -2.25f), new Vector3(.45f, -.70f, .41f));
+            WorkLamp(room, "Bridge span", fixture, midpoint - fixture, 4.8f, 11f, 102f);
+            WorkLamp(room, "Quota landing", landing + dockForward * 1.52f + dockUp * 3.45f -
+                5.52f * RaidPlan.Vector(end.Right), dockForward * .27f - dockUp * .60f +
+                RaidPlan.Vector(end.Right) * .50f, 3.45f, 10.2f, 96f);
+            Spotlight(room, "Cold shaft bounce", new Vector3(far * .40f, -1.6f, -7.5f), new Vector3(.31f, -.32f, .88f),
+                new Color(.46f, .64f, .83f), 1.45f, 13f, 79f);
+        }
+
+        private void WorkLamp(Transform room, string name, Vector3 position, Vector3 direction,
+            float intensity = 2.25f, float range = 9f, float angle = 75f)
+        {
+            Quaternion rotation = Quaternion.LookRotation(direction);
+            var frame = new MeshBatch(SteelTileMeters);
+            var face = new MeshBatch();
+            frame.Box(position, new Vector3(.64f, .28f, .18f), rotation);
+            face.Box(position + rotation * new Vector3(0, 0, .10f), new Vector3(.49f, .17f, .04f), rotation);
+            Publish(room, frame, name + " housing", gunmetal);
+            Publish(room, face, name + " lens", aperture);
+            Spotlight(room, name + " light", position + direction.normalized * .15f, direction, LampColor, intensity, range, angle);
+        }
+
         internal void Apply(Transform room, bool bent)
         {
             if (room.Find(RootName)) return;

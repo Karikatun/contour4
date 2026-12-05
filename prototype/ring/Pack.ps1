@@ -6,7 +6,7 @@ param(
     [string] $LoadingBundle,
     [string] $RoomsBundle,
     [Parameter(Mandatory)] [string] $PreparedModulesBundle,
-    [string] $TrenchBundle = "$PSScriptRoot/../../release/bundles/contour4-maintenance-trench.bundle"
+    [Parameter(Mandatory)] [string] $PortalLabData
 )
 $ErrorActionPreference = 'Stop'
 $bundlePath = (Resolve-Path -LiteralPath $Bundle).Path
@@ -16,13 +16,19 @@ $loadingPath = (Resolve-Path -LiteralPath $LoadingBundle).Path
 if (!$RoomsBundle) { $RoomsBundle = Join-Path ([IO.Path]::GetDirectoryName($bundlePath)) 'contour4-rooms.bundle' }
 $roomsPath = (Resolve-Path -LiteralPath $RoomsBundle).Path
 $preparedPath = (Resolve-Path -LiteralPath $PreparedModulesBundle).Path
-$trenchPath = (Resolve-Path -LiteralPath $TrenchBundle).Path
+$roomPackPath = (Resolve-Path -LiteralPath $PortalLabData).Path
 if (!$Runtime) { $Runtime = Join-Path ([IO.Path]::GetDirectoryName($pluginPath)) 'Contour4NativeRaidRuntime.dll' }
 $runtimePath = (Resolve-Path -LiteralPath $Runtime).Path
 $outPath = [IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $outPath) { throw 'Choose a new package path.' }
 New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($outPath)) -Force | Out-Null
 $metadata = Get-Content -LiteralPath "$PSScriptRoot/manifest.json" -Raw | ConvertFrom-Json
+$lock = Get-Content -LiteralPath "$PSScriptRoot/../../release/input-lock.json" -Raw | ConvertFrom-Json
+if ($metadata.version_number -cne $lock.version -or
+    (Get-FileHash -LiteralPath $roomPackPath).Hash -cne $lock.portalLabRoomPack.entrySha256 -or
+    (Get-FileHash -LiteralPath $preparedPath).Hash -cne $lock.includedAssetBundles.'contour4-prepared-modules.bundle') {
+    throw 'The L-03 roompack and prepared modules bundle must match the locked package inputs.'
+}
 if (([Reflection.AssemblyName]::GetAssemblyName($pluginPath)).Version.ToString(3) -ne $metadata.version_number) {
     throw 'Plugin and manifest versions differ.'
 }
@@ -43,7 +49,7 @@ try {
             'plugins/Contour4/contour4-loading.bundle' = $loadingPath
             'plugins/Contour4/contour4-rooms.bundle' = $roomsPath
             'plugins/Contour4/contour4-prepared-modules.bundle' = $preparedPath
-            'plugins/Contour4/contour4-maintenance-trench.bundle' = $trenchPath
+            'plugins/Contour4/contour4-l03.roompack' = $roomPackPath
             'icon.png' = "$PSScriptRoot/icon.png"
         }
         foreach ($entry in $entries.GetEnumerator()) {

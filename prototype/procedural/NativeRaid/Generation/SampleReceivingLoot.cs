@@ -39,7 +39,7 @@ namespace Contour4.NativeRaid.Runtime
             new("cold-locker-shelf-2", LootSurfaceKind.Cabinet, RaidLootSize.Tiny, 5.49f, -3.69f),
             new("cold-locker-shelf-2", LootSurfaceKind.Cabinet, RaidLootSize.Tiny, 5.77f, -3.64f),
             new("cold-locker-shelf-2", LootSurfaceKind.Cabinet, RaidLootSize.Small, 6.16f, -3.64f),
-            new("cold-locker-body-top", LootSurfaceKind.Raised, RaidLootSize.Tiny, 6.24f, -3.56f),
+            new("refrigeration-unit", LootSurfaceKind.Raised, RaidLootSize.Tiny, 6.24f, -3.36f),
             new("packing-table-top", LootSurfaceKind.Table, RaidLootSize.Medium, 7.48f, -3.49f),
             new("packing-table-top", LootSurfaceKind.Table, RaidLootSize.Small, 8.48f, -3.32f),
             new("assay-console", LootSurfaceKind.Raised, RaidLootSize.Small, 3.30f, SampleReceivingDressing.AssayZ - .07f),

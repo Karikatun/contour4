@@ -52,8 +52,17 @@ namespace Contour4.NativeRaid.Runtime
             floor = null;
             foreach (var room in rooms)
             {
-                if (!room.Prepared || !room.PreparedSurfaces.TryNearFloor(feet, 1.65f, solidMask, out var candidate,
-                    out float distance) || distance >= nearest) continue;
+                RaidFloor candidate = null;
+                float distance = float.PositiveInfinity;
+                bool found = room.QuotaBridge != null ? room.QuotaBridge.TryNearFloor(feet, solidMask, out candidate, out distance) :
+                    room.Prepared && room.PreparedSurfaces.TryNearFloor(feet, 1.65f, solidMask, out candidate, out distance);
+                if (!found && room.RotaryFloor is { } rotary && rotary.LocalBakeBounds.Contains(rotary.Local(feet)) &&
+                    PreparedRaidSurfaces.Probe(feet, rotary.Up, 1.65f, solidMask, rotary.Support, out distance))
+                {
+                    candidate = rotary;
+                    found = true;
+                }
+                if (!found || distance >= nearest) continue;
                 floor = candidate;
                 nearest = distance;
             }
@@ -69,6 +78,7 @@ namespace Contour4.NativeRaid.Runtime
             if (floor != null) return true;
             foreach (var room in rooms)
             {
+                if (room.QuotaBridge != null) continue;
                 Vector3 local = room.Root.InverseTransformPoint(feet);
                 if (room.FloorBounds.Exists(bounds => bounds.Contains(local)))
                 {
@@ -83,21 +93,31 @@ namespace Contour4.NativeRaid.Runtime
 
     public sealed class NativeRaidPortal
     {
+        internal delegate bool HatchLandingSelector(Vector3 preferred, out Vector3 feet, Predicate<Vector3> eligible,
+            Predicate<Vector3> geometry);
+
         public string Id { get; }
         public Transform Entrance { get; }
         public Transform Exit { get; }
         public float HalfWidth { get; }
         public float HalfHeight { get; }
-        internal bool AllowsCart { get; }
         public RaidPortalKind EntryKind { get; }
         public RaidPortalKind ExitKind { get; }
         public bool Door => EntryKind == RaidPortalKind.Door && ExitKind == RaidPortalKind.Door;
+        internal bool IsFloorAlignedDoor => Door && Entrance && Exit &&
+            Vector3.Dot(Entrance.up, EntryFloor.Up) > .999f &&
+            Vector3.Dot(Exit.up, ExitFloor.Up) > .999f &&
+            Vector3.Dot(TravelRotation * EntryFloor.Up, ExitFloor.Up) > .999f;
         internal float DoorInset { get; }
         internal float DoorCrossingDepth => -DoorInset;
         public RaidFloor EntryFloor { get; }
         public RaidFloor ExitFloor { get; }
         private readonly Transform entryPad, exitPad;
-        public Quaternion Rotation => Exit.rotation * Quaternion.AngleAxis(180f, Vector3.up) * Quaternion.Inverse(Entrance.rotation);
+        private readonly HatchLandingSelector hatchLanding;
+        private readonly float hatchSearchDistance;
+        internal bool HasAuthoredHatchLanding => hatchLanding != null;
+        internal PortalMapping OpticalMapping => PortalMapping.Between(Entrance.position, Entrance.rotation, Exit.position, Exit.rotation);
+        public Quaternion Rotation => OpticalMapping.Rotation;
         public Quaternion TravelRotation
         {
             get
@@ -117,15 +137,15 @@ namespace Contour4.NativeRaid.Runtime
         public Vector3 ExitPad => exitPad.position;
 
         internal NativeRaidPortal(string id, Transform entrance, Transform exit, Vector2 size, RaidFloor entryFloor,
-            RaidFloor exitFloor, bool allowsCart, RaidPortalKind entryKind, RaidPortalKind exitKind,
-            Transform entryPad, Transform exitPad, float doorInset)
+            RaidFloor exitFloor, RaidPortalKind entryKind, RaidPortalKind exitKind,
+            Transform entryPad, Transform exitPad, float doorInset, HatchLandingSelector hatchLanding = null,
+            float hatchSearchDistance = 0f)
         {
             Id = id;
             Entrance = entrance;
             Exit = exit;
             HalfWidth = size.x / 2;
             HalfHeight = size.y / 2;
-            AllowsCart = allowsCart;
             EntryFloor = entryFloor;
             ExitFloor = exitFloor;
             EntryKind = entryKind;
@@ -133,30 +153,86 @@ namespace Contour4.NativeRaid.Runtime
             this.entryPad = entryPad;
             this.exitPad = exitPad;
             DoorInset = doorInset;
+            this.hatchLanding = hatchLanding;
+            this.hatchSearchDistance = hatchSearchDistance;
         }
 
-        public Vector3 MapPoint(Vector3 point) => Exit.position + Rotation * (point - Entrance.position);
+        public Vector3 MapPoint(Vector3 point) => OpticalMapping.MapPoint(point);
 
-        internal bool Crossed(Vector3 lastFeet, Vector3 feet, float radius, float height)
+        internal Vector3 MapGripPoint(Vector3 point) => MapPoint(point) + Exit.forward * (2f * DoorCrossingDepth);
+
+        internal bool Reverses(NativeRaidPortal other) =>
+            other != null && Entrance == other.Exit && Exit == other.Entrance;
+
+        internal bool TryHatchLanding(Vector3 desiredExit, out Vector3 feet, Predicate<Vector3> eligible = null,
+            Predicate<Vector3> geometry = null)
+        {
+            if (hatchLanding != null) return hatchLanding(desiredExit, out feet, eligible, geometry);
+            Vector3 side = HatchSide;
+            feet = ExitPad + side * Vector3.Dot(desiredExit - Exit.position, side);
+            Vector3 up = ExitFloor.Up;
+            RaycastHit nearest = default;
+            foreach (Collider support in ExitFloor.Support)
+            {
+                if (support.Raycast(new Ray(feet + up * .14f, -up), out var hit, .30f) &&
+                    Vector3.Dot(hit.normal, up) >= .8f && (!nearest.collider || hit.distance < nearest.distance))
+                    nearest = hit;
+            }
+            if (!nearest.collider || (eligible != null && !eligible(nearest.point))) return false;
+            feet = nearest.point;
+            return true;
+        }
+
+        private Vector3 HatchSide
+        {
+            get
+            {
+                Vector3 up = ExitFloor.Up;
+                Vector3 approach = Vector3.ProjectOnPlane(ExitPad - Exit.position, up);
+                if (approach.sqrMagnitude < .01f) approach = exitPad.forward;
+                return Vector3.Cross(up, approach).normalized;
+            }
+        }
+
+        internal bool IsHatchArrival(Vector3 feet, Predicate<Vector3> geometry = null)
+        {
+            if (hatchLanding == null)
+            {
+                Vector3 side = HatchSide;
+                float offset = Vector3.Dot(feet - ExitPad, side);
+                return Mathf.Abs(offset) <= new Vector2(HalfWidth, HalfHeight).magnitude &&
+                    TryHatchLanding(Exit.position + side * offset, out _, landing => (landing - feet).sqrMagnitude < .0025f);
+            }
+            float reach = new Vector2(HalfWidth, HalfHeight).magnitude + hatchSearchDistance + .05f;
+            return Vector3.ProjectOnPlane(feet - Exit.position, ExitFloor.Up).sqrMagnitude <= reach * reach &&
+                TryHatchLanding(feet, out _, landing => (landing - feet).sqrMagnitude < .0025f, geometry);
+        }
+
+        internal bool Crossed(Vector3 lastFeet, Vector3 feet, float radius, float height) =>
+            CrossedPlayer(lastFeet, feet, radius, height, centerOnly: false);
+
+        internal bool CrossedPlayer(Vector3 lastFeet, Vector3 feet, float radius, float height, bool centerOnly)
         {
             if (EntryKind != RaidPortalKind.Door)
             {
                 // The upper hatch accepts a rising head at the mouth. At a lower hatch the
                 // feet enter first. Cutting the sensor inward gives PhysX a small skin margin.
                 Vector3 lead = EntryKind == RaidPortalKind.Upper ?
-                    EntryFloor.Up * (RaidAssembly.Character.Height - .10f) : Vector3.zero;
+                    EntryFloor.Up * (height - .10f) : Vector3.zero;
                 float plane = EntryKind == RaidPortalKind.Upper ? -.14f : -.025f;
                 Vector3 before = Entrance.InverseTransformPoint(lastFeet + lead);
                 Vector3 after = Entrance.InverseTransformPoint(feet + lead);
-                if (before.z >= plane || after.z < plane) return false;
-                Vector3 center = Vector3.Lerp(before, after, (plane - before.z) / (after.z - before.z));
-                return Mathf.Abs(center.x) + radius < HalfWidth && Mathf.Abs(center.y) + radius < HalfHeight;
+                if (!PortalMapping.TryCrossing(before, after, plane, out float t)) return false;
+                Vector3 center = Vector3.Lerp(before, after, t);
+                float edge = centerOnly ? 0f : radius;
+                return Mathf.Abs(center.x) + edge < HalfWidth && Mathf.Abs(center.y) + edge < HalfHeight;
             }
             Vector3 last = Entrance.InverseTransformPoint(lastFeet);
             Vector3 current = Entrance.InverseTransformPoint(feet);
             float crossingDepth = DoorCrossingDepth;
-            if (last.z >= crossingDepth || current.z < crossingDepth) return false;
-            Vector3 atDoor = Vector3.Lerp(last, current, (crossingDepth - last.z) / (current.z - last.z));
+            if (!PortalMapping.TryCrossing(last, current, crossingDepth, out float fraction)) return false;
+            Vector3 atDoor = Vector3.Lerp(last, current, fraction);
+            if (centerOnly) return Mathf.Abs(atDoor.x) < HalfWidth && atDoor.y >= -HalfHeight - .12f && atDoor.y < HalfHeight;
             return Mathf.Abs(atDoor.x) + radius < HalfWidth && atDoor.y >= -HalfHeight - .12f &&
                 atDoor.y + height < HalfHeight;
         }

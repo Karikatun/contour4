@@ -65,6 +65,52 @@ namespace Contour4.NativeRaid.Runtime
             if (id.StartsWith("sample-storage", StringComparison.Ordinal) && Choice(seed,0x10C4u,16)==0)
                 yield return Cryostat; // rare separate cradle; original storage display is retained.
         }
+
+        // A start room may repeat a laboratory from the research wing. Roll each named
+        // valuable only once and haul it from the same room that owns the spawn marker.
+        private static IEnumerable<RaidPlan.Room> CatalogRooms(RaidPlan plan) =>
+            plan.Rooms.Where(room => room != plan.Entrance.Room).Append(plan.Entrance.Room)
+                .GroupBy(room => room.Module.Id.StartsWith("sample-storage", StringComparison.Ordinal)
+                    ? "sample-storage" : room.Module.Id).Select(group => group.First());
+
+        private static IEnumerable<(RaidPlan.Room Room, Site Site)> Selected(RaidPlan plan)
+        {
+            if (!plan.IsCoop)
+                return CatalogRooms(plan).SelectMany(room => Selected(room.Module.Id, plan.Seed).Select(site => (room, site)));
+
+            int seed = plan.Seed;
+            int completed = plan.CompletedLevels;
+            var portable = new List<(RaidPlan.Room Room, Site Site)>();
+            var premium = new List<(RaidPlan.Room Room, Site Site)>();
+            foreach (var room in CatalogRooms(plan))
+            {
+                string id = room.Module.Id;
+                if (id == "calibration-sector")
+                {
+                    portable.AddRange(Calibration.Select(site => (room, site)));
+                    portable.Add((room, SmallLab[Choice(seed, 0x2C41u, SmallLab.Length)]));
+                    portable.Add((room, MediumLab[Choice(seed, 0x27A9u, MediumLab.Length)]));
+                    if (completed >= 5)
+                        premium.AddRange(LargeLab.Select(site => (room, site)));
+                }
+                else if (id.StartsWith("sample-storage", StringComparison.Ordinal))
+                {
+                    portable.Add((room, Storage[0]));
+                    if (completed >= 9)
+                        premium.Add((room, Cryostat));
+                }
+                else if (id == "shaft-plant" && completed >= 9)
+                    premium.Add((room, Shaft[0]));
+            }
+            int portableCount = completed < 2 ? 2 : completed < 5 ? 3 : 4;
+            var random = new System.Random(seed ^ 0x2C515C13);
+            var selected = portable.OrderBy(_ => random.Next()).Take(portableCount).ToList();
+            // Each premium has an independently validated haul route. A raid can roll at most one.
+            if (premium.Count > 0 && Choice(seed, 0x19D7u, 8) == 0)
+                selected.Add(premium[Choice(seed, 0x27A3u, premium.Count)]);
+            return selected;
+        }
+
         private static IEnumerable<Site> Definitions(string id) => Established(id).Concat(
             id == "calibration-sector" ? SmallLab.Concat(MediumLab).Concat(LargeLab) :
             id.StartsWith("sample-storage", StringComparison.Ordinal) ? new[] { Cryostat } : Array.Empty<Site>());
@@ -98,22 +144,31 @@ namespace Contour4.NativeRaid.Runtime
         }
         internal static void Mark(RaidAssembly raid)
         {
-            foreach (var room in raid.Rooms)
+            foreach (var group in Selected(raid.Plan).GroupBy(pair => pair.Room))
             {
-                var sites = Selected(room.Plan.Module.Id,raid.Plan.Seed).ToArray();
-                if (sites.Length == 0) continue;
+                var room = raid.Rooms.Single(candidate => candidate.Plan == group.Key);
                 var root = RaidAssembly.Child(room.Root, "Catalog sites");
-                foreach (var site in sites) RaidAssembly.Child(root, "valuable__" + site.Key).localPosition = site.Bottom;
+                foreach (var (_, site) in group)
+                    RaidAssembly.Child(root, "valuable__" + site.Key).localPosition = site.Bottom;
             }
         }
-        internal static IEnumerable<Transform> Sites(RaidAssembly raid) => raid.Rooms
+        private static IEnumerable<Transform> Markers(RaidAssembly raid) => raid.Rooms
             .Where(room => room.Root.Find("Catalog sites"))
             .SelectMany(room => room.Root.Find("Catalog sites").Cast<Transform>());
+
+        internal static IEnumerable<Transform> Sites(RaidAssembly raid) =>
+            Markers(raid).Where(marker => marker.gameObject.activeSelf);
+
+        private static void SkipCryostat(RaidAssembly raid, Transform marker, string reason)
+        {
+            marker.gameObject.SetActive(false);
+            Debug.LogWarning($"[Contour4 Catalog] seed={raid.Plan.Seed}: skipped optional {Cryostat.Key}: {reason}");
+        }
 
         internal static RaidLootPlacement Placement(RaidAssembly raid, Transform marker, string key)
         {
             var room = raid.Rooms.Single(room => marker.parent.parent == room.Root);
-            var site = Selected(room.Plan.Module.Id, raid.Plan.Seed).Single(site => site.Key == key);
+            var site = Definitions(room.Plan.Module.Id).Single(site => site.Key == key);
             var supports = room.Colliders.Where(collider => collider.name == site.Support);
             var interior = RaidLootPlacement.StructuralBounds(room);
             foreach (var collider in supports)
@@ -131,17 +186,25 @@ namespace Contour4.NativeRaid.Runtime
         internal static void Validate(RaidAssembly raid)
         {
             Physics.SyncTransforms();
-            var expected = raid.Rooms.SelectMany(room => Selected(room.Plan.Module.Id,raid.Plan.Seed)).Select(site => "valuable__"+site.Key).OrderBy(key=>key).ToArray();
-            if (!Sites(raid).Select(site=>site.name).OrderBy(key=>key).SequenceEqual(expected) || expected.Distinct().Count()!=expected.Length)
+            var selected = Selected(raid.Plan).ToArray();
+            var expected = selected.Select(pair => "valuable__" + pair.Site.Key).OrderBy(key => key).ToArray();
+            var markers = Markers(raid).ToArray();
+            if (!markers.Select(site=>site.name).OrderBy(key=>key).SequenceEqual(expected) || expected.Distinct().Count()!=expected.Length)
                 throw new InvalidOperationException("Procedural catalog selected sites differ from deterministic unique definitions.");
+            var cryostatMarker = markers.SingleOrDefault(marker =>
+                marker.gameObject.activeSelf && marker.name == "valuable__" + Cryostat.Key);
             foreach (var room in raid.Rooms)
             foreach (var site in Definitions(room.Plan.Module.Id))
             {
-                Clear(room.Root, site.Key, site.Bottom + Vector3.up * site.Size.y / 2, site.Size);
-                var point = room.Root.TransformPoint(site.Bottom);
-                if (!Physics.Raycast(point + room.Root.up * .025f, -room.Root.up, out var hit, .1f, ~0, QueryTriggerInteraction.Ignore) ||
-                    hit.collider.name != site.Support) throw new InvalidOperationException("Missing catalog support " + site.Key);
-                Clear(room.Root, site.Key + " approach", site.Approach + Vector3.up * .97f, new Vector3(1.7f,1.85f,1.7f));
+                bool cryostat = site.Key == Cryostat.Key;
+                if (cryostat && (!cryostatMarker || cryostatMarker.parent.parent != room.Root)) continue;
+                string failure = SiteFailure(room.Root, site);
+                if (failure != null)
+                {
+                    if (!cryostat) throw new InvalidOperationException(failure);
+                    SkipCryostat(raid, cryostatMarker, failure);
+                    continue;
+                }
                 foreach (var landmark in room.Plan.Module.Landmarks.Where(entry => entry.Key is "equipment" or "containers" or "hand-samples"))
                 {
                     var p = RaidPlan.Vector(landmark.Value) + Vector3.up * .65f;
@@ -152,13 +215,25 @@ namespace Contour4.NativeRaid.Runtime
                 Debug.Log($"[Contour4 Catalog] seed={raid.Plan.Seed} {site.Key}: footprint/support/approach/ordinary loot clear.");
             }
             // Lens eligibility is deliberate: only the audited physical cart spine, never the door portal shortcut.
-            ValidateLensRoute(raid);
-            ValidateFieldCoreRoute(raid);
+            if (!raid.Plan.IsCoop || selected.Any(pair => pair.Site.Key == "gravity-lens"))
+                ValidateLensRoute(raid);
+            if (selected.Any(pair => pair.Site.Key == "field-core"))
+                ValidateFieldCoreRoute(raid);
             ValidateLaboratoryRoutes(raid);
+        }
+
+        private static string SiteFailure(Transform frame, Site site)
+        {
+            string footprint = Intersections(frame, site.Key, site.Bottom + Vector3.up * site.Size.y / 2, site.Size);
+            if (footprint != null) return footprint;
+            var point = frame.TransformPoint(site.Bottom);
+            if (!Physics.Raycast(point + frame.up * .025f, -frame.up, out var hit, .1f, ~0, QueryTriggerInteraction.Ignore) ||
+                hit.collider.name != site.Support) return "Missing catalog support " + site.Key;
+            return Intersections(frame, site.Key + " approach", site.Approach + Vector3.up * .97f, new Vector3(1.7f,1.85f,1.7f));
         }
         internal static List<(Vector3 Point, Quaternion Rotation)> LaboratoryRoute(RaidAssembly raid, string key) {
             bool cryo = key == Cryostat.Key;
-            var room = raid.Rooms.Single(r=>cryo ? r.Plan.Module.Id.StartsWith("sample-storage",StringComparison.Ordinal) : r.Plan.Module.Id=="calibration-sector");
+            var room = raid.Room(CatalogRooms(raid.Plan).Single(r => cryo ? r.Module.Id.StartsWith("sample-storage",StringComparison.Ordinal) : r.Module.Id=="calibration-sector"));
             var result = new List<(Vector3,Quaternion)>();
             void Point(Vector3 p, Vector3 f) => result.Add((room.Root.TransformPoint(p),room.Root.rotation*Quaternion.LookRotation(f,Vector3.up)));
             if (cryo) {
@@ -185,36 +260,61 @@ namespace Contour4.NativeRaid.Runtime
             return result;
         }
         internal static void ValidateLaboratoryRoutes(RaidAssembly raid, bool allEligible = false) {
+            var cryostatMarker = Sites(raid).SingleOrDefault(marker => marker.name == "valuable__" + Cryostat.Key);
             var sites = allEligible ? SmallLab.Concat(MediumLab).Concat(LargeLab).Append(Cryostat) :
-                raid.Rooms.SelectMany(room=>Selected(room.Plan.Module.Id,raid.Plan.Seed)).Where(site=>LaboratoryKeys.Contains(site.Key));
+                Selected(raid.Plan).Select(pair => pair.Site)
+                    .Where(site => LaboratoryKeys.Contains(site.Key) && (site.Key != Cryostat.Key || cryostatMarker));
             foreach (var site in sites) {
-                var route=LaboratoryRoute(raid,site.Key); int samples=0;
-                for(int i=1;i<route.Count;i++) {
-                    var a=route[i-1];var b=route[i];
-                    int count=Mathf.Max(1,Mathf.CeilToInt(Vector3.Distance(a.Point,b.Point)/.15f),Mathf.CeilToInt(Quaternion.Angle(a.Rotation,b.Rotation)/5f));
-                    for(int n=0;n<=count;n++) {
-                        float t=n/(float)count;var feet=Vector3.Lerp(a.Point,b.Point,t);var rotation=Quaternion.Slerp(a.Rotation,b.Rotation,t);var up=rotation*Vector3.up;
-                        var hits=Physics.OverlapBox(feet+up*(.25f+site.Size.y/2),site.Size/2,rotation,~0,QueryTriggerInteraction.Ignore)
-                            .Where(c=>c.transform.IsChildOf(raid.transform)).ToArray();
-                        if(hits.Length>0)throw new InvalidOperationException($"Lab route {site.Key} seed={raid.Plan.Seed} sample={samples} feet={feet}: "+string.Join(",",hits.Select(c=>c.name)));
-                        if(Vector3.Dot(feet-raid.Plan.Entrance.Sill,raid.Plan.Entrance.Outward)<-.01f &&
-                            !Physics.RaycastAll(feet+up*.55f,-up,1.1f,~0,QueryTriggerInteraction.Ignore).Any(hit=>hit.collider.transform.IsChildOf(raid.transform)&&Vector3.Dot(hit.normal,up)>=.6f))
-                            throw new InvalidOperationException("Lab route lacks support "+site.Key+" "+feet);
-                        samples++;
-                    }
+                string failure = LaboratoryRouteFailure(raid, site, out int samples);
+                if (failure != null)
+                {
+                    if (allEligible || site.Key != Cryostat.Key) throw new InvalidOperationException(failure);
+                    SkipCryostat(raid, cryostatMarker, failure);
+                    continue;
                 }
                 Debug.Log($"[Contour4 Catalog] seed={raid.Plan.Seed}: {site.Key} upright XYZ={site.Size} carry route to stock entrance PASS, {samples} samples; native grip/sale pending.");
             }
         }
-        private static void Clear(Transform frame, string label, Vector3 center, Vector3 size)
+
+        private static string LaboratoryRouteFailure(RaidAssembly raid, Site site, out int samples)
+        {
+            var route = LaboratoryRoute(raid, site.Key);
+            samples = 0;
+            for (int i = 1; i < route.Count; i++)
+            {
+                var a = route[i - 1]; var b = route[i];
+                int count = Mathf.Max(1, Mathf.CeilToInt(Vector3.Distance(a.Point, b.Point) / .15f),
+                    Mathf.CeilToInt(Quaternion.Angle(a.Rotation, b.Rotation) / 5f));
+                for (int n = 0; n <= count; n++)
+                {
+                    float t = n / (float)count;
+                    var feet = Vector3.Lerp(a.Point, b.Point, t);
+                    var rotation = Quaternion.Slerp(a.Rotation, b.Rotation, t);
+                    var up = rotation * Vector3.up;
+                    var hits = Physics.OverlapBox(feet + up * (.25f + site.Size.y / 2), site.Size / 2,
+                        rotation, ~0, QueryTriggerInteraction.Ignore).Where(c => c.transform.IsChildOf(raid.transform)).ToArray();
+                    if (hits.Length > 0)
+                        return $"Lab route {site.Key} seed={raid.Plan.Seed} sample={samples} feet={feet}: " + string.Join(",", hits.Select(c => c.name));
+                    if (Vector3.Dot(feet - raid.Plan.Entrance.Sill, raid.Plan.Entrance.Outward) < -.01f &&
+                        !Physics.RaycastAll(feet + up * .55f, -up, 1.1f, ~0, QueryTriggerInteraction.Ignore)
+                            .Any(hit => hit.collider.transform.IsChildOf(raid.transform) && Vector3.Dot(hit.normal, up) >= .6f))
+                        return "Lab route lacks support " + site.Key + " " + feet;
+                    samples++;
+                }
+            }
+            return null;
+        }
+
+        private static string Intersections(Transform frame, string label, Vector3 center, Vector3 size)
         {
             var hits = Physics.OverlapBox(frame.TransformPoint(center), size / 2 - Vector3.one * .002f,
                 frame.rotation, ~0, QueryTriggerInteraction.Ignore);
-            if (hits.Length > 0) throw new InvalidOperationException(label + " intersects " + string.Join(",", hits.Select(c => c.name)));
+            return hits.Length == 0 ? null : label + " intersects " +
+                string.Join(",", hits.Select(c => c.transform.parent ? c.transform.parent.name + "/" + c.name : c.name));
         }
         internal static List<(Vector3 Point, Quaternion Rotation)> LensRoute(RaidAssembly raid)
         {
-            var calibration = raid.Rooms.Single(room => room.Plan.Module.Id == "calibration-sector");
+            var calibration = raid.Room(CatalogRooms(raid.Plan).Single(room => room.Module.Id == "calibration-sector"));
             var result = new List<(Vector3,Quaternion)>();
             void Point(RaidPlan.Room room, Vector3 point, Vector3 forward) => result.Add((room.Frame.position + room.Frame.rotation * point,
                 room.Frame.rotation * Quaternion.LookRotation(forward, Vector3.up)));
@@ -291,24 +391,28 @@ namespace Contour4.NativeRaid.Runtime
                         .Where(c => c.transform.IsChildOf(raid.transform)).ToArray();
                     if (hits.Length > 0) throw new InvalidOperationException($"Field-core carry route seed={raid.Plan.Seed} sample={samples}: " + string.Join(",",hits.Select(c => c.name)));
                     if (Vector3.Dot(feet-raid.Plan.Entrance.Sill,raid.Plan.Entrance.Outward) < -.01f &&
-                        !HasFieldCoreDeckSupport(raid, feet, up))
+                        !TryDeckContact(raid, feet, up, out _))
                         throw new InvalidOperationException("Field-core route lacks deck support at " + feet);
                     samples++;
                 }
             }
             Debug.Log($"[Contour4 Catalog] seed={raid.Plan.Seed}: field-core catalog 2.35x1.35x1.55m carry clearance at 0.25m deck offset to stock entrance PASS, {samples} samples. Native grip/delivery is checked in game.");
         }
-        private static bool HasFieldCoreDeckSupport(RaidAssembly raid, Vector3 feet, Vector3 up)
+        private static bool TryDeckContact(RaidAssembly raid, Vector3 feet, Vector3 up, out RaycastHit contact)
         {
             const float originHeight = .55f;
             const float reach = 1.1f;
             const float seamDepth = .025f;
             var origin = feet + up * originHeight;
-            foreach (var hit in Physics.RaycastAll(origin, -up, reach, ~0, QueryTriggerInteraction.Ignore))
+            contact = default;
+            if (Physics.Raycast(origin, -up, out var top, reach, ~0, QueryTriggerInteraction.Ignore) &&
+                top.collider.transform.IsChildOf(raid.transform) && Vector3.Dot(top.normal, up) >= .6f)
+            { contact = top; return true; }
+            foreach (var hit in Physics.RaycastAll(origin, -up, reach, ~0, QueryTriggerInteraction.Ignore).OrderBy(hit => hit.distance))
             {
                 if (!hit.collider.transform.IsChildOf(raid.transform)) continue;
                 float normal = Vector3.Dot(hit.normal, up);
-                if (normal >= .6f) return true;
+                if (normal >= .6f) { contact = hit; return true; }
                 if (Mathf.Abs(normal) > .05f || Mathf.Abs(hit.distance - originHeight) > seamDepth ||
                     !raid.Folds.Any(fold => fold.Colliders[0] == hit.collider)) continue;
 
@@ -317,7 +421,7 @@ namespace Contour4.NativeRaid.Runtime
                 float advance = hit.distance + .001f;
                 if (hit.collider.Raycast(new Ray(origin - up * advance, -up), out var below,
                     Mathf.Min(seamDepth, reach - advance)) && Vector3.Dot(below.normal, up) >= .6f)
-                    return true;
+                { contact = below; return true; }
             }
             return false;
         }
@@ -325,6 +429,15 @@ namespace Contour4.NativeRaid.Runtime
         private static void ValidateLensRoute(RaidAssembly raid)
         {
             var route = LensRoute(raid);
+            var wheels = new Vector3[4];
+            var lens = Calibration.Single(site => site.Key == "gravity-lens").Size;
+            // Measured with the stock Medium and the actual lens. The bottom settles
+            // at 0.4053 m in the basket, with the long axis along the chassis.
+            const float basketFloor = .40f;
+            var loadHalf = new Vector3(lens.z * .5f, lens.y * .5f + .005f, lens.x * .5f);
+            const float chassisClearance = .15f;
+            var bodyHalf = new Vector3(RaidTruckRoutes.CartWidth, RaidTruckRoutes.CartHeight - chassisClearance, RaidTruckRoutes.CartLength) * .5f;
+            var folds = raid.Folds.Select(fold => fold.Colliders[0]).ToHashSet();
             int samples = 0;
             for (int i = 1; i < route.Count; i++)
             {
@@ -336,25 +449,40 @@ namespace Contour4.NativeRaid.Runtime
                     Vector3 feet = Vector3.Lerp(a.Point,b.Point,t);
                     Quaternion rotation = Quaternion.Slerp(a.Rotation,b.Rotation,t);
                     Vector3 up = rotation * Vector3.up;
-                    // The chassis has wheel clearance. On a compact concave deck, a tangent
-                    // box extended into that space would hit the rise in front of the wheels.
-                    var hits = Physics.OverlapBox(feet + up * 1.20f, new Vector3(.825f,.95f,1.25f), rotation, ~0, QueryTriggerInteraction.Ignore)
-                        .Where(c=>c.transform.IsChildOf(raid.transform)).ToArray();
-                    if (hits.Length > 0) throw new InvalidOperationException($"Lens cart path seed={raid.Plan.Seed} sample={samples} at {feet}: " + string.Join(",",hits.Select(c=>c.name)));
-                    // Sample every wheel on the authored side of the actual entrance plane.
-                    // Beyond that plane support belongs to the stock starter and is verified in game.
-                    foreach (float x in new[] { -.65f,.65f }) foreach(float z in new[] { -.85f,.85f })
+                    // Survey the four tire contacts before testing the loaded envelope. At the
+                    // toe of a curved deck the two axles sit at different elevations.
+                    bool straddlesFold = false;
+                    for (int wheel = 0; wheel < wheels.Length; wheel++)
                     {
-                        Vector3 wheel=feet+rotation*new Vector3(x,.55f,z);
-                        if(Vector3.Dot(wheel-raid.Plan.Entrance.Sill,raid.Plan.Entrance.Outward)>=-.01f) continue;
-                        if (!Physics.Raycast(wheel, -up, out var floor, 1.1f, ~0, QueryTriggerInteraction.Ignore) ||
-                            Vector3.Dot(floor.normal, up) < .6f)
-                            throw new InvalidOperationException("Lens cart lacks floor support at " + feet);
+                        Vector3 sole = feet + rotation * new Vector3((wheel & 1) == 0 ? -.46f : .46f, 0,
+                            (wheel & 2) == 0 ? -.74f : .74f);
+                        wheels[wheel] = sole;
+                        if (Vector3.Dot(sole - raid.Plan.Entrance.Sill, raid.Plan.Entrance.Outward) >= -.01f) continue;
+                        if (!TryDeckContact(raid, sole, up, out var floor))
+                            throw new InvalidOperationException("Lens cart lacks wheel support at " + sole);
+                        wheels[wheel] = floor.point;
+                        straddlesFold |= folds.Contains(floor.collider);
+                    }
+                    if (straddlesFold)
+                    {
+                        Vector3 axle = wheels[1] - wheels[0] + wheels[3] - wheels[2];
+                        Vector3 heading = wheels[2] - wheels[0] + wheels[3] - wheels[1];
+                        up = Vector3.Cross(heading, axle).normalized;
+                        rotation = Quaternion.LookRotation(heading, up);
+                        feet = (wheels[0] + wheels[1] + wheels[2] + wheels[3]) * .25f;
+                    }
+                    Intersections(feet + up * (chassisClearance + bodyHalf.y), bodyHalf, "Medium chassis");
+                    Intersections(feet + up * (basketFloor + loadHalf.y), loadHalf, "basket lens");
+                    void Intersections(Vector3 center, Vector3 half, string part)
+                    {
+                        var hits = Physics.OverlapBox(center, half, rotation, ~0, QueryTriggerInteraction.Ignore)
+                            .Where(c => c.transform.IsChildOf(raid.transform)).ToArray();
+                        if (hits.Length > 0) throw new InvalidOperationException($"Lens cart path seed={raid.Plan.Seed} sample={samples} at {feet} ({part}): " + string.Join(",",hits.Select(c=>c.name)));
                     }
                     samples++;
                 }
             }
-            Debug.Log($"[Contour4 Catalog] seed={raid.Plan.Seed}: lens loaded-cart 1.65x1.90x2.50m physical route to stock entrance PASS, {samples} samples. Native starter/quota is checked in game.");
+            Debug.Log($"[Contour4 Catalog] seed={raid.Plan.Seed}: Medium cart 1.25x1.05x2.27m with lengthwise basket lens physical route to stock entrance PASS, {samples} samples. Native starter/quota is checked in game.");
         }
     }
 }

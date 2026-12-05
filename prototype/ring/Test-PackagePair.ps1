@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)] [string] $MapPackage,
     [Parameter(Mandatory)] [string] $ValuablesPackage,
-    [string] $BepInExCore = "$env:APPDATA/Thunderstore Mod Manager/DataFolder/REPO/cache/BepInEx-BepInExPack/5.4.2305/BepInExPack/BepInEx/core"
+    [string] $BepInExCore = "$env:APPDATA/Thunderstore Mod Manager/DataFolder/REPO/cache/BepInEx-BepInExPack/5.4.2305/BepInExPack/BepInEx/core",
+    [string] $InputLock = "$PSScriptRoot/../../release/input-lock.json"
 )
 $ErrorActionPreference = 'Stop'
 # Read-only metadata/integrity check. Runtime behavior is checked in an isolated game.
@@ -60,14 +61,14 @@ function Get-MethodOperands($Assembly, [string] $Type, [string] $Name) {
     $methods[0].Body.Instructions | ForEach-Object { $_.Operand }
 }
 
-function Test-MainPlugin([string] $Path, [string] $Version, [bool] $HasTrenchBundle) {
+function Test-MainPlugin([string] $Path, [string] $Version) {
     Add-Type -Path (Join-Path $BepInExCore 'Mono.Cecil.dll')
     $archive = [IO.Compression.ZipFile]::OpenRead($Path)
     $resolver = [Mono.Cecil.DefaultAssemblyResolver]::new()
     $resolver.AddSearchDirectory((Resolve-Path -LiteralPath $BepInExCore).Path)
     $main = $runtime = $null
     try {
-        $hasPreparedModules = $Version -in '0.2.20','0.2.21','0.2.22','0.2.23','0.2.24','0.2.25','0.2.26','0.2.27','0.2.28','0.2.29','0.2.30','0.2.31','0.2.32','0.2.33','0.2.34','0.2.35','0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9'
+        $hasPreparedModules = $Version -in '0.2.20','0.2.21','0.2.22','0.2.23','0.2.24','0.2.25','0.2.26','0.2.27','0.2.28','0.2.29','0.2.30','0.2.31','0.2.32','0.2.33','0.2.34','0.2.35','0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9','0.3.10','0.3.11','0.3.12','0.3.13','0.3.14','0.3.15','0.3.16','0.3.17','0.3.18','0.3.19','0.3.20','0.3.21','0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38','0.3.39','0.3.40','0.3.41','0.3.42','0.3.43','0.3.44','0.3.45','0.3.46','0.3.47','0.3.48','0.3.49','0.3.50','0.3.51','0.3.52','0.3.53','0.3.54','0.3.55','0.3.56','0.3.57'
         $main = Read-EmbeddedAssembly $archive 'plugins/Contour4/Contour4.dll' $resolver -ReadBody:$hasPreparedModules
         $runtime = Read-EmbeddedAssembly $archive 'plugins/Contour4/Contour4NativeRaidRuntime.dll' $resolver -ReadBody:$hasPreparedModules
         $plugins = @($main.MainModule.GetTypes() + $runtime.MainModule.GetTypes() | Where-Object {
@@ -85,10 +86,11 @@ function Test-MainPlugin([string] $Path, [string] $Version, [bool] $HasTrenchBun
         $bepDependencies = $plugins[0].CustomAttributes | Where-Object { $_.AttributeType.FullName -ceq 'BepInEx.BepInDependency' }
         $valuables = $bepDependencies | Where-Object { $_.ConstructorArguments[0].Value -ceq 'spacejourney.contour4.valuables' }
         $repoLib = $bepDependencies | Where-Object { $_.ConstructorArguments[0].Value -ceq 'REPOLib' }
-        if ($valuables.ConstructorArguments[1].Value -ne 1 -or $repoLib.ConstructorArguments[1].Value -cne '4.5.1') {
+        $expectedValuables = if ($Version -in '0.3.21','0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38','0.3.39','0.3.40','0.3.41','0.3.42','0.3.43','0.3.44','0.3.45','0.3.46','0.3.47','0.3.48','0.3.49','0.3.50','0.3.51','0.3.52','0.3.53','0.3.54','0.3.55','0.3.56','0.3.57') { '0.2.7' } else { 1 }
+        if (@($valuables).Count -ne 1 -or @($repoLib).Count -ne 1 -or $valuables.ConstructorArguments[1].Value -cne $expectedValuables -or $repoLib.ConstructorArguments[1].Value -cne '4.5.1') {
             throw 'The compiled plugin must require Contour4Valuables and REPOLib 4.5.1.'
         }
-        $preparedBindings = $null
+        $preparedBindings = $targetGame = $null
         if ($hasPreparedModules) {
             $awake = @(Get-MethodOperands $main 'SpaceJourney.Contour4' 'Awake')
             $bundle = @(Get-MethodOperands $main 'SpaceJourney.RoomPrefabBundle' 'Load')
@@ -104,7 +106,7 @@ function Test-MainPlugin([string] $Path, [string] $Version, [bool] $HasTrenchBun
                 slots = @($loot, 'Contour4.NativeRaid.Runtime.RaidRoomPrefabs', 'PreparedLoot')
                 stockVolumes = @($install, 'Contour4.NativeRaid.Runtime.RaidLootSites', 'Find')
             }
-            if ($Version -in '0.2.21','0.2.22','0.2.23','0.2.24','0.2.25','0.2.26','0.2.27','0.2.28','0.2.29','0.2.30','0.2.31','0.2.32','0.2.33','0.2.34','0.2.35','0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9') {
+            if ($Version -in '0.2.21','0.2.22','0.2.23','0.2.24','0.2.25','0.2.26','0.2.27','0.2.28','0.2.29','0.2.30','0.2.31','0.2.32','0.2.33','0.2.34','0.2.35','0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9','0.3.10','0.3.11','0.3.12','0.3.13','0.3.14','0.3.15','0.3.16','0.3.17','0.3.18','0.3.19','0.3.20','0.3.21','0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38','0.3.39','0.3.40','0.3.41','0.3.42','0.3.43','0.3.44','0.3.45','0.3.46','0.3.47','0.3.48','0.3.49','0.3.50','0.3.51','0.3.52','0.3.53','0.3.54','0.3.55','0.3.56','0.3.57') {
                 $fixedUpdate = @(Get-MethodOperands $main 'Contour4.NativeRaid.NativeRaidGravity' 'FixedUpdate')
                 $ribbon = @(Get-MethodOperands $main 'Contour4.NativeRaid.NativeRaidGravity' 'UpdateRibbon')
                 $relayStep = @(Get-MethodOperands $main 'Contour4.NativeRaid.MobiusContactRelay' 'Step')
@@ -115,7 +117,7 @@ function Test-MainPlugin([string] $Path, [string] $Version, [bool] $HasTrenchBun
                 $ribbonJump = @(Get-MethodOperands $main 'Contour4.NativeRaid.NativeRaidGravity' 'NotifyRibbonJump')
                 if ($jumpBinding -cnotcontains 'ApplyJump') { throw 'Stock jump binding does not install the ribbon-aware jump.' }
                 $expectedCalls.Add('playerRebase', @($fixedUpdate, 'Contour4.NativeRaid.NativeRaidGravity', 'Rebase'))
-                if ($Version -in '0.2.26','0.2.27','0.2.28','0.2.29','0.2.30','0.2.31','0.2.32','0.2.33','0.2.34','0.2.35','0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9') {
+                if ($Version -in '0.2.26','0.2.27','0.2.28','0.2.29','0.2.30','0.2.31','0.2.32','0.2.33','0.2.34','0.2.35','0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9','0.3.10','0.3.11','0.3.12','0.3.13','0.3.14','0.3.15','0.3.16','0.3.17','0.3.18','0.3.19','0.3.20','0.3.21','0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38','0.3.39','0.3.40','0.3.41','0.3.42','0.3.43','0.3.44','0.3.45','0.3.46','0.3.47','0.3.48','0.3.49','0.3.50','0.3.51','0.3.52','0.3.53','0.3.54','0.3.55','0.3.56','0.3.57') {
                     $gravityType = 'Contour4.NativeRaid.NativeRaidGravity'
                     $assemblyType = 'Contour4.NativeRaid.Runtime.RaidAssembly'
                     $sphereOrientation = @(Get-MethodOperands $main $gravityType 'UpdateSphericalOrientation')
@@ -123,7 +125,7 @@ function Test-MainPlugin([string] $Path, [string] $Version, [bool] $HasTrenchBun
                     $sphericalUp = @(Get-MethodOperands $runtime $assemblyType 'TrySphericalUp')
                     $actorGravity = @(Get-MethodOperands $main $gravityType 'ApplyActorGravity')
                     $expectedCalls.Add('playerGravity', @($fixedUpdate, $assemblyType, 'TryUp'))
-                    if ($Version -in '0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9') {
+                    if ($Version -in '0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9','0.3.10','0.3.11','0.3.12','0.3.13','0.3.14','0.3.15','0.3.16','0.3.17','0.3.18','0.3.19','0.3.20','0.3.21','0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38','0.3.39','0.3.40','0.3.41','0.3.42','0.3.43','0.3.44','0.3.45','0.3.46','0.3.47','0.3.48','0.3.49','0.3.50','0.3.51','0.3.52','0.3.53','0.3.54','0.3.55','0.3.56','0.3.57') {
                         $step = @(Get-MethodOperands $main 'Contour4.NativeRaid.NativeRaidActorGravityStep' 'FixedUpdate')
                         $deferredActors = @(Get-MethodOperands $main $gravityType 'ApplyDeferredActorGravity')
                         $expectedCalls.Add('actorGravityStep', @($step, $gravityType, 'ApplyDeferredActorGravity'))
@@ -131,7 +133,7 @@ function Test-MainPlugin([string] $Path, [string] $Version, [bool] $HasTrenchBun
                     } else {
                         $expectedCalls.Add('actorGravityStep', @($fixedUpdate, $gravityType, 'ApplyActorGravity'))
                     }
-                    if ($Version -in '0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9') {
+                    if ($Version -in '0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9','0.3.10','0.3.11','0.3.12','0.3.13','0.3.14','0.3.15','0.3.16','0.3.17','0.3.18','0.3.19','0.3.20','0.3.21','0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38','0.3.39','0.3.40','0.3.41','0.3.42','0.3.43','0.3.44','0.3.45','0.3.46','0.3.47','0.3.48','0.3.49','0.3.50','0.3.51','0.3.52','0.3.53','0.3.54','0.3.55','0.3.56','0.3.57') {
                         $actorUp = @(Get-MethodOperands $main $gravityType 'TryActorUp')
                         $expectedCalls.Add('actorGravity', @($actorGravity, $gravityType, 'TryActorUp'))
                         $expectedCalls.Add('actorGravityField', @($actorUp, $assemblyType, 'TryUp'))
@@ -161,22 +163,59 @@ function Test-MainPlugin([string] $Path, [string] $Version, [bool] $HasTrenchBun
                 $expectedCalls.Add('mobiusTakeoffGravity', @($ribbonJump, 'Contour4.NativeRaid.Runtime.MobiusWalk', 'TakeoffGravityCorrection'))
                 $expectedCalls.Add('mobiusTakeoffForce', @($ribbonJump, 'UnityEngine.Rigidbody', 'AddForce'))
             }
-            if ($awake -cnotcontains 'contour4-prepared-modules.bundle') { throw 'Plugin does not open the packed prepared bundle path.' }
-            if (($awake -ccontains 'contour4-maintenance-trench.bundle') -ne $HasTrenchBundle) {
-                throw 'Plugin and package disagree about the maintenance trench bundle.'
+            if ($Version -in '0.3.10','0.3.11','0.3.12','0.3.13','0.3.14','0.3.15','0.3.16','0.3.17','0.3.18','0.3.19','0.3.20','0.3.21','0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38','0.3.39','0.3.40','0.3.41','0.3.42','0.3.43','0.3.44','0.3.45','0.3.46','0.3.47','0.3.48','0.3.49','0.3.50','0.3.51','0.3.52','0.3.53','0.3.54','0.3.55','0.3.56','0.3.57') {
+                $target = Get-Content -LiteralPath $InputLock -Raw | ConvertFrom-Json
+                $guard = 'Contour4.NativeRaid.NativeRaidFeature'
+                $targetHash = $target.gameManaged.'Assembly-CSharp.dll'
+                $targetMvid = $target.assemblyCSharpMvid
+                $guardCode = @(Get-MethodOperands $main $guard 'RequireSupportedGame')
+                $guardSetup = @(Get-MethodOperands $main $guard '.cctor' | Where-Object { $_ -is [string] })
+                $stockMvidIndex = [Array]::LastIndexOf($guardSetup, $targetMvid)
+                if ($target.version -cne $Version -or !$target.steamBuild -or
+                    $targetHash -cnotmatch '^[A-F0-9]{64}$' -or !$targetMvid -or
+                    $stockMvidIndex -lt 0 -or $stockMvidIndex + 1 -ge $guardSetup.Count -or
+                    $guardSetup[$stockMvidIndex + 1] -cne $targetHash) {
+                    throw 'The packed game compatibility guard differs from the locked Assembly-CSharp SHA-256 or MVID.'
+                }
+                $targetGame = [ordered]@{
+                    Game = $target.game; SteamBuild = $target.steamBuild
+                    AssemblyCSharpSha256 = $targetHash; AssemblyCSharpMvid = $targetMvid
+                }
+                $attach = @(Get-MethodOperands $main $guard 'Attach')
+                $extraction = 'Contour4.NativeRaid.Runtime.RaidExtraction'
+                $assembly = 'Contour4.NativeRaid.Runtime.RaidAssembly'
+                $quotaRoom = 'Contour4.NativeRaid.Runtime.RaidQuotaBridgeRoom'
+                $traversal = 'Contour4.NativeRaid.Runtime.RaidQuotaBridgeTraversal'
+                $quotaSelection = @(Get-MethodOperands $runtime $extraction 'CreateForSlot')
+                $quotaPlacement = @(Get-MethodOperands $runtime $assembly 'PlaceRoom')
+                $quotaGravity = @(Get-MethodOperands $runtime $assembly 'TryUp')
+                $nativeMap = 'SpaceJourney.ProceduralRaidMap'
+                $bakedRoom = 'Contour4.NativeRaid.Runtime.BakedRoom'
+                $mapVolumes = @(Get-MethodOperands $main $nativeMap 'BindRoomVolumes')
+                $mapOwnership = @(Get-MethodOperands $main $nativeMap 'RoomOwns')
+                $stockVolumes = @(Get-MethodOperands $main 'Contour4.NativeRaid.NativeRaidModule' 'AddRoomVolume')
+                $expectedCalls.Add('gameCompatibilityGuard', @($attach, $guard, 'RequireSupportedGame'))
+                $expectedCalls.Add('gameCompatibilityHash', @($guardCode, 'System.Security.Cryptography.HashAlgorithm', 'ComputeHash'))
+                $expectedCalls.Add('rolledQuotaSelection', @($quotaSelection, $quotaRoom, 'Create'))
+                $expectedCalls.Add('rolledQuotaPlacement', @($quotaPlacement, $traversal, '.ctor'))
+                $expectedCalls.Add('rolledQuotaGravity', @($quotaGravity, $assembly, 'TryQuotaBridgeUp'))
+                $expectedCalls.Add('rolledMapVolumes', @($mapVolumes, $bakedRoom, 'RolledMapVolumeColliders'))
+                $expectedCalls.Add('rolledMapOwnership', @($mapOwnership, $traversal, 'TryBridgeUp'))
+                $expectedCalls.Add('rolledStockVolumes', @($stockVolumes, $bakedRoom, 'MapVolumeNodeName'))
             }
+            if ($awake -cnotcontains 'contour4-prepared-modules.bundle') { throw 'Plugin does not open the packed prepared bundle path.' }
             $preparedBindings = [ordered]@{}
             foreach ($binding in $expectedCalls.GetEnumerator()) {
                 $operands, $type, $method = $binding.Value
                 $match = @($operands | Where-Object {
                     $_ -is [Mono.Cecil.MethodReference] -and $_.DeclaringType.FullName -ceq $type -and $_.Name -ceq $method
                 })
-                if ($match.Count -eq 0) { throw "Missing compiled prepared module binding ${type}::$method." }
+                if ($match.Count -eq 0) { throw "Missing compiled runtime binding ${type}::$method." }
                 $preparedBindings[$binding.Key] = $match[0].FullName
             }
         }
         [pscustomobject]@{ Id = $attribute.ConstructorArguments[0].Value; Version = $Version; Runtime = $runtime.Name.FullName;
-            PreparedBindings = $preparedBindings }
+            PreparedBindings = $preparedBindings; TargetGame = $targetGame }
     } finally {
         if ($runtime) { $runtime.Dispose() }
         if ($main) { $main.Dispose() }
@@ -187,12 +226,26 @@ function Test-MainPlugin([string] $Path, [string] $Version, [bool] $HasTrenchBun
 
 $map = Read-Package $MapPackage 'plugins/Contour4/Contour4.dll'
 $valuables = Read-Package $ValuablesPackage 'plugins/Contour4Valuables/Contour4Valuables.dll'
-if ($map.Metadata.name -cne 'Contour4' -or $map.Metadata.version_number -notin '0.2.11','0.2.12','0.2.13','0.2.16','0.2.17','0.2.18','0.2.19','0.2.20','0.2.21','0.2.22','0.2.23','0.2.24','0.2.25','0.2.26','0.2.27','0.2.28','0.2.29','0.2.30','0.2.31','0.2.32','0.2.33','0.2.34','0.2.35','0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9') {
-    throw 'This verifier expects a supported Contour4 package through 0.3.9.'
+if ($map.Metadata.name -cne 'Contour4' -or $map.Metadata.version_number -notin '0.2.11','0.2.12','0.2.13','0.2.16','0.2.17','0.2.18','0.2.19','0.2.20','0.2.21','0.2.22','0.2.23','0.2.24','0.2.25','0.2.26','0.2.27','0.2.28','0.2.29','0.2.30','0.2.31','0.2.32','0.2.33','0.2.34','0.2.35','0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9','0.3.10','0.3.11','0.3.12','0.3.13','0.3.14','0.3.15','0.3.16','0.3.17','0.3.18','0.3.19','0.3.20','0.3.21','0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38','0.3.39','0.3.40','0.3.41','0.3.42','0.3.43','0.3.44','0.3.45','0.3.46','0.3.47','0.3.48','0.3.49','0.3.50','0.3.51','0.3.52','0.3.53','0.3.54','0.3.55','0.3.56','0.3.57') {
+    throw 'Unsupported Contour4 package version.'
 }
-$companionVersion = if ($map.Metadata.version_number -in '0.2.32','0.2.33','0.2.34','0.2.35','0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9') { '0.2.4' } elseif ($map.Metadata.version_number -in '0.2.18','0.2.19','0.2.20','0.2.21','0.2.22','0.2.23','0.2.24','0.2.25','0.2.26','0.2.27','0.2.28','0.2.29','0.2.30','0.2.31','0.2.32','0.2.33','0.2.34','0.2.35') { '0.2.3' } `
+$companionVersion = if ($map.Metadata.version_number -in '0.3.21','0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38','0.3.39','0.3.40','0.3.41','0.3.42','0.3.43','0.3.44','0.3.45','0.3.46','0.3.47','0.3.48','0.3.49','0.3.50','0.3.51','0.3.52','0.3.53','0.3.54','0.3.55','0.3.56','0.3.57') { '0.2.7' } elseif ($map.Metadata.version_number -in '0.2.32','0.2.33','0.2.34','0.2.35','0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9','0.3.10','0.3.11','0.3.12','0.3.13','0.3.14','0.3.15','0.3.16','0.3.17','0.3.18','0.3.19','0.3.20') { '0.2.4' } elseif ($map.Metadata.version_number -in '0.2.18','0.2.19','0.2.20','0.2.21','0.2.22','0.2.23','0.2.24','0.2.25','0.2.26','0.2.27','0.2.28','0.2.29','0.2.30','0.2.31','0.2.32','0.2.33','0.2.34','0.2.35') { '0.2.3' } `
     elseif ($map.Metadata.version_number -in '0.2.13','0.2.16','0.2.17') { '0.2.0' } else { '0.1.0' }
-if ($valuables.Metadata.name -ne 'Contour4Valuables' -or $valuables.Metadata.version_number -ne $companionVersion) { throw "Expected companion Contour4Valuables $companionVersion." }
+$compatibleCompanions = @($companionVersion)
+if ($map.Metadata.version_number -in '0.3.14','0.3.15','0.3.16','0.3.17','0.3.18','0.3.19','0.3.20') {
+    $compatibleCompanions += '0.2.5'
+}
+if ($map.Metadata.version_number -eq '0.3.20') {
+    $compatibleCompanions += '0.2.6'
+}
+$compatible = $valuables.Metadata.version_number -in $compatibleCompanions
+if ($map.Metadata.version_number -in '0.3.21','0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38','0.3.39','0.3.40','0.3.41','0.3.42','0.3.43','0.3.44','0.3.45','0.3.46','0.3.47','0.3.48','0.3.49','0.3.50','0.3.51','0.3.52','0.3.53','0.3.54','0.3.55','0.3.56','0.3.57') {
+    $parsedVersion = $null
+    $compatible = [Version]::TryParse($valuables.Metadata.version_number, [ref]$parsedVersion) -and $parsedVersion -ge [Version]'0.2.7'
+}
+if ($valuables.Metadata.name -ne 'Contour4Valuables' -or !$compatible) {
+    throw "Expected compatible Contour4Valuables: $($compatibleCompanions -join ', ')$(if ($map.Metadata.version_number -in '0.3.21','0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38','0.3.39','0.3.40','0.3.41','0.3.42','0.3.43','0.3.44','0.3.45','0.3.46','0.3.47','0.3.48','0.3.49','0.3.50','0.3.51','0.3.52','0.3.53','0.3.54','0.3.55','0.3.56','0.3.57') { ' or newer' })."
+}
 $baseDependencies = 'BepInEx-BepInExPack-5.4.2305', 'Zehs-REPOLib-4.5.1'
 Require-ExactSet $map.Metadata.dependencies ($baseDependencies + "SpaceJourney-Contour4Valuables-$companionVersion") 'map dependencies'
 Require-ExactSet $valuables.Metadata.dependencies $baseDependencies 'valuables dependencies'
@@ -202,16 +255,26 @@ $mainPlugin = $null
 if ($map.Metadata.version_number -ne '0.2.11') {
     $mapEntries += 'plugins/Contour4/Contour4NativeRaidRuntime.dll', 'plugins/Contour4/contour4-loading.bundle'
 }
-if ($map.Metadata.version_number -in '0.2.19','0.2.20','0.2.21','0.2.22','0.2.23','0.2.24','0.2.25','0.2.26','0.2.27','0.2.28','0.2.29','0.2.30','0.2.31','0.2.32','0.2.33','0.2.34','0.2.35','0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9') { $mapEntries += 'plugins/Contour4/contour4-rooms.bundle' }
-if ($map.Metadata.version_number -in '0.2.20','0.2.21','0.2.22','0.2.23','0.2.24','0.2.25','0.2.26','0.2.27','0.2.28','0.2.29','0.2.30','0.2.31','0.2.32','0.2.33','0.2.34','0.2.35','0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9') { $mapEntries += 'plugins/Contour4/contour4-prepared-modules.bundle' }
-$trenchEntry = 'plugins/Contour4/contour4-maintenance-trench.bundle'
-$hasTrenchBundle = $map.Metadata.version_number -eq '0.3.9' -and $map.Entries.Contains($trenchEntry)
-if ($hasTrenchBundle) { $mapEntries += $trenchEntry }
+if ($map.Metadata.version_number -in '0.2.19','0.2.20','0.2.21','0.2.22','0.2.23','0.2.24','0.2.25','0.2.26','0.2.27','0.2.28','0.2.29','0.2.30','0.2.31','0.2.32','0.2.33','0.2.34','0.2.35','0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9','0.3.10','0.3.11','0.3.12','0.3.13','0.3.14','0.3.15','0.3.16','0.3.17','0.3.18','0.3.19','0.3.20','0.3.21','0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38','0.3.39','0.3.40','0.3.41','0.3.42','0.3.43','0.3.44','0.3.45','0.3.46','0.3.47','0.3.48','0.3.49','0.3.50','0.3.51','0.3.52','0.3.53','0.3.54','0.3.55','0.3.56','0.3.57') { $mapEntries += 'plugins/Contour4/contour4-rooms.bundle' }
+if ($map.Metadata.version_number -in '0.2.20','0.2.21','0.2.22','0.2.23','0.2.24','0.2.25','0.2.26','0.2.27','0.2.28','0.2.29','0.2.30','0.2.31','0.2.32','0.2.33','0.2.34','0.2.35','0.2.36','0.2.37','0.2.38','0.2.39','0.2.40','0.2.41','0.2.42','0.2.43','0.2.44','0.2.45','0.2.46','0.2.47','0.2.48','0.2.49','0.2.50','0.2.51','0.2.52','0.2.53','0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.3.8','0.3.9','0.3.10','0.3.11','0.3.12','0.3.13','0.3.14','0.3.15','0.3.16','0.3.17','0.3.18','0.3.19','0.3.20','0.3.21','0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38','0.3.39','0.3.40','0.3.41','0.3.42','0.3.43','0.3.44','0.3.45','0.3.46','0.3.47','0.3.48','0.3.49','0.3.50','0.3.51','0.3.52','0.3.53','0.3.54','0.3.55','0.3.56','0.3.57') { $mapEntries += 'plugins/Contour4/contour4-prepared-modules.bundle' }
+if ($map.Metadata.version_number -in '0.3.39','0.3.40','0.3.41','0.3.42','0.3.43','0.3.44','0.3.45','0.3.46','0.3.47','0.3.48','0.3.49','0.3.50','0.3.51','0.3.52','0.3.53','0.3.54','0.3.55','0.3.56','0.3.57') {
+    $roomPackEntry = 'plugins/Contour4/contour4-l03.roompack'
+    $mapEntries += $roomPackEntry
+    $lock = Get-Content -LiteralPath $InputLock -Raw | ConvertFrom-Json
+    if ($map.Entries[$roomPackEntry] -cne $lock.portalLabRoomPack.entrySha256) {
+        throw 'The map archive must contain the locked L-03 roompack.'
+    }
+    foreach ($bundle in $lock.includedAssetBundles.PSObject.Properties) {
+        if ($map.Entries["plugins/Contour4/$($bundle.Name)"] -cne $bundle.Value) {
+            throw "The map archive must contain the locked bundle $($bundle.Name)."
+        }
+    }
+}
 Require-ExactSet $map.Entries.Keys $mapEntries 'map archive entries'
 Require-ExactSet $valuables.Entries.Keys ($rootEntries + 'plugins/Contour4Valuables/Contour4Valuables.dll',
     'plugins/Contour4Valuables/contour4-valuables.bundle') 'valuables archive entries'
 if ($map.Metadata.version_number -ne '0.2.11') {
-    $mainPlugin = Test-MainPlugin $map.Path $map.Metadata.version_number $hasTrenchBundle
+    $mainPlugin = Test-MainPlugin $map.Path $map.Metadata.version_number
 }
 [ordered]@{ check='package-pair-metadata-and-entry-hashes'; passed=$true; map=$map; valuables=$valuables; plugin=$mainPlugin } |
     ConvertTo-Json -Depth 5

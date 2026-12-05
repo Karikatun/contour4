@@ -77,6 +77,8 @@ namespace Contour4.NativeRaid.Runtime
                     StringComparer.Ordinal);
                 var floorIDs = new HashSet<string>(module.Floors.Select(floor => floor.Id), StringComparer.Ordinal);
                 var found = new HashSet<string>(StringComparer.Ordinal);
+                bool portalLab = module.Id == PortalPrototypeLab.Id;
+                if (portalLab) ValidateLabGroups(descriptions.sites);
                 sites = descriptions.sites.Select(site =>
                 {
                     var marker = string.IsNullOrEmpty(site.marker) ? null : markers.Find(site.marker);
@@ -87,7 +89,7 @@ namespace Contour4.NativeRaid.Runtime
                         !Matches(RaidLootSites.Envelope(size), site.envelope) || !Matches(marker.localPosition, site.pivot) ||
                         !Matches(marker.forward, site.forward) || !Matches(marker.up, site.up))
                         throw new InvalidOperationException($"{module.Id}: invalid prepared loot candidate {site.id}.");
-                    return new LootSite(site.marker, site.floor, site.support, size, surface);
+                    return new LootSite(site.marker, site.floor, site.support, size, surface, portalLab ? site.siteGroup : null);
                 }).ToArray();
 
                 void ValidateFrames(string group, IEnumerable<string> expected, NamedEntry[] sidecar)
@@ -98,6 +100,24 @@ namespace Contour4.NativeRaid.Runtime
                         entries.childCount != expectedIDs.Count || !expectedIDs.SetEquals(sidecar.Select(entry => entry.id)) ||
                         expectedIDs.Any(id => !entries.Find(id)))
                         throw new InvalidOperationException($"{module.Id}: prepared {group} differs from the catalog.");
+                }
+            }
+
+            private static void ValidateLabGroups(LootEntry[] sites)
+            {
+                var locations = sites.GroupBy(site => site.siteGroup, StringComparer.Ordinal).ToArray();
+                if (locations.Length != 30 || !locations.Any(group => group.Key == "Chamber" &&
+                    group.Select(site => site.capacity).ToHashSet(StringComparer.Ordinal).SetEquals(new[] { "Tiny", "Small" })))
+                    throw new InvalidOperationException("The portal lab loot sidecar is missing authored locations or chamber sizes.");
+                foreach (var group in locations)
+                {
+                    var first = group.First();
+                    Vector3 center = first.pivot + first.forward * (first.envelope.z / 2f);
+                    if (string.IsNullOrEmpty(group.Key) || group.GroupBy(site => site.capacity).Any(sizes => sizes.Count() > 1) ||
+                        group.Any(site => site.id != $"{group.Key}_{site.capacity}" || site.support != first.support ||
+                            site.floor != first.floor || site.surface != first.surface ||
+                            !Matches(center, site.pivot + site.forward * (site.envelope.z / 2f))))
+                        throw new InvalidOperationException($"The portal lab has inconsistent alternatives at {group.Key}.");
                 }
             }
 
@@ -122,17 +142,19 @@ namespace Contour4.NativeRaid.Runtime
 
         internal sealed class LootSite
         {
-            private readonly string marker, floor, support;
+            private readonly string marker, floor, support, alternativeGroup;
             private readonly RaidLootSize size;
             private readonly LootSurfaceKind surface;
 
-            internal LootSite(string marker, string floor, string support, RaidLootSize size, LootSurfaceKind surface)
+            internal LootSite(string marker, string floor, string support, RaidLootSize size, LootSurfaceKind surface,
+                string alternativeGroup)
             {
                 this.marker = marker;
                 this.floor = floor;
                 this.support = support;
                 this.size = size;
                 this.surface = surface;
+                this.alternativeGroup = alternativeGroup;
             }
 
             internal RaidLootSlot Bind(BakedRoom room)
@@ -147,7 +169,7 @@ namespace Contour4.NativeRaid.Runtime
                 Vector3 boundsHalf = Abs(rotation * Vector3.right) * half.x +
                     Abs(rotation * Vector3.up) * half.y + Abs(rotation * Vector3.forward) * half.z;
                 return new RaidLootSlot(room, supportCollider, surface, size, new Pose(frame.localPosition, rotation),
-                    new Bounds(center, boundsHalf * 2f), floor);
+                    new Bounds(center, boundsHalf * 2f), floor, alternativeGroup: alternativeGroup);
             }
 
             private static Vector3 Abs(Vector3 v) => new Vector3(Mathf.Abs(v.x), Mathf.Abs(v.y), Mathf.Abs(v.z));
@@ -172,7 +194,7 @@ namespace Contour4.NativeRaid.Runtime
 
         [Serializable] private sealed class LootEntry
         {
-            public string id, marker, floor, support, surface, capacity;
+            public string id, marker, floor, support, surface, capacity, siteGroup;
             public Vector3 envelope, pivot, up, forward;
         }
 #pragma warning restore CS0649

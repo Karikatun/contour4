@@ -9,6 +9,20 @@ namespace Contour4.Procedural.Catalog
     public enum DockUse { Physical = 1, DoorPortal = 2, UpperPortal = 4, LowerPortal = 8 }
 
     public enum Cargo { Hand, Cart }
+
+    // These are dimensions at the room threshold, in metres. Cargo separately
+    // describes the usable route behind the threshold.
+    public static class RoomOpening
+    {
+        public const float HandWidth = 1.50f;
+        public const float HandHeight = 2.50f;
+        public const float CartWidth = 4.50f;
+        public const float CartHeight = 4.00f;
+        public static readonly Vector2 Hand = new Vector2(HandWidth, HandHeight);
+        public static readonly Vector2 Cart = new Vector2(CartWidth, CartHeight);
+
+        public static bool IsStandard(Vector2 opening) => opening == Hand || opening == Cart;
+    }
     public enum BlockRole { Floor, Shell, Obstacle, Plug, Free, Fixture }
 
     public sealed class Block
@@ -103,6 +117,8 @@ namespace Contour4.Procedural.Catalog
         public Dock(string id, string floorId, ModulePose threshold, DockUse use,
             Vector2 opening, Vector2 mapPoint, Cargo cargo, string plugId = null)
         {
+            if ((use & (DockUse.Physical | DockUse.DoorPortal)) != 0 && !RoomOpening.IsStandard(opening))
+                throw new ArgumentException($"Room opening {id} must use one of the two standard sizes.", nameof(opening));
             Id = id;
             FloorId = floorId;
             Threshold = threshold;
@@ -115,6 +131,9 @@ namespace Contour4.Procedural.Catalog
 
         public Vector3 ContactStart => Threshold.Point(0, 0, -Opening.X / 2);
         public Vector3 ContactEnd => Threshold.Point(0, 0, Opening.X / 2);
+
+        public bool FitsDoorPortal(Dock other) =>
+            (Use & other.Use & DockUse.DoorPortal) != 0 && Opening == other.Opening;
 
         public bool FitsPhysical(Dock other) =>
             (Use & other.Use & DockUse.Physical) != 0 && Opening == other.Opening &&
@@ -133,7 +152,7 @@ namespace Contour4.Procedural.Catalog
         public float StepClearance { get; }
         public string Condition { get; }
         public (Vector3 Start, Vector3 End)? Flight { get; }
-        public Vector3 Envelope => Cargo == Cargo.Cart ? CornerSlice.CartEnvelope : new Vector3(.8f, 1.88f, .90f);
+        public Vector3 Envelope { get; }
 
         public HaulRoute(string id, string from, string to, Cargo cargo, ModulePose[] knots,
             float stepClearance = .03f, string condition = null, (Vector3 Start, Vector3 End)? flight = null)
@@ -146,6 +165,13 @@ namespace Contour4.Procedural.Catalog
             StepClearance = stepClearance;
             Condition = condition;
             Flight = flight;
+            Envelope = cargo == Cargo.Cart ? CornerSlice.CartEnvelope : new Vector3(.8f, 1.88f, .90f);
+        }
+
+        internal HaulRoute(string id, string from, string to, Cargo cargo, ModulePose[] knots,
+            Vector3 envelope, float stepClearance) : this(id, from, to, cargo, knots, stepClearance)
+        {
+            Envelope = envelope;
         }
 
         public bool NeedsSupport(ModulePose pose)

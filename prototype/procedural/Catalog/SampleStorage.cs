@@ -14,14 +14,18 @@ namespace Contour4.Procedural.Catalog
         internal const float NearShelterX = 9.64f;
         internal const float FarShelterX = 8.50f;
 
-        public static GrayModule Create(bool narrow = false)
+        public static GrayModule Create(bool narrow = false) => Create(narrow, freightExit: false);
+
+        internal static GrayModule CreateWithFreightExit() => Create(narrow: false, freightExit: true);
+
+        private static GrayModule Create(bool narrow, bool freightExit)
         {
             var room = new GrayBuilder(narrow ? "sample-storage-narrow" : "sample-storage", 15, 15, narrow ? 1 : 0);
             room.Floor("ground", 0, 15, 0, -7.5f, 7.5f);
             room.RoofHatch("upper-hatch", "ground", 0, 15, Height, -7.5f, 7.5f, 10.5f, -6, 2.4f, 2.75f);
             var west = room.Door("main-entry", "ground", Pose(0, 0, 0, -Vector3.UnitX), Cargo.Cart);
             var east = room.Door("sample-door", "ground", Pose(15, 0, 3.9f), Cargo.Cart,
-                DockUse.Physical | DockUse.DoorPortal);
+                freightExit ? DockUse.Physical : DockUse.Physical | DockUse.DoorPortal);
             room.RectangleWalls(0, 15, 0, Height, -7.5f, 7.5f, west: west, east: east);
             float inner = narrow ? .65f : 1.1f;
             StorageRack("near-rack", -1, NearShelterX);

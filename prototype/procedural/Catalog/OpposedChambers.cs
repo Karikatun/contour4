@@ -13,13 +13,14 @@ namespace Contour4.Procedural.Catalog
         private const float HatchX = 4.75f;
         private const float Ceiling = 4.25f;
         private const string Plug = "common-hatch-plug";
+        internal const string TopToTop = "top-to-top-chambers";
 
         public static GrayModule Create(bool floorToFloor = false)
         {
-            var group = new GrayBuilder(floorToFloor ? "floor-to-floor-chambers" : "top-to-top-chambers", 7.5f, Length);
+            var group = new GrayBuilder(floorToFloor ? "floor-to-floor-chambers" : TopToTop, 7.5f, Length);
             float slabBase = floorToFloor ? -Skirt : Ceiling;
             float slabTop = slabBase + Skirt;
-            AddCommonPlate(group, slabBase, slabTop, floorToFloor ? BlockRole.Floor : BlockRole.Shell);
+            AddCommonPlate(group, slabBase, slabTop, floorToFloor);
             AddChamber(group, "a", new ModulePose(Vector3.Zero, Vector3.UnitX, Vector3.UnitY), floorToFloor,
                 floorToFloor ? slabBase : slabTop);
             float otherY = floorToFloor ? -Skirt : slabTop + Ceiling;
@@ -29,14 +30,25 @@ namespace Contour4.Procedural.Catalog
             return group.Module;
         }
 
-        private static void AddCommonPlate(GrayBuilder group, float y0, float y1, BlockRole role)
+        private static void AddCommonPlate(GrayBuilder group, float y0, float y1, bool floorToFloor)
         {
             float halfHatch = HatchWidth / 2;
             float endHatch = HatchX + HatchWidth;
-            group.Box("common-plate-west", role, 0, HatchX, y0, y1, -Half, Half);
-            group.Box("common-plate-east", role, endHatch, Length, y0, y1, -Half, Half);
-            group.Box("common-plate-near", role, HatchX, endHatch, y0, y1, -Half, -halfHatch);
-            group.Box("common-plate-far", role, HatchX, endHatch, y0, y1, halfHatch, Half);
+            if (floorToFloor)
+            {
+                group.Box("common-plate-west", BlockRole.Floor, 0, HatchX, y0, y1, -Half, Half);
+                group.Box("common-plate-east", BlockRole.Floor, endHatch, Length, y0, y1, -Half, Half);
+                group.Box("common-plate-near", BlockRole.Floor, HatchX, endHatch, y0, y1, -Half, -halfHatch);
+                group.Box("common-plate-far", BlockRole.Floor, HatchX, endHatch, y0, y1, halfHatch, Half);
+            }
+            else
+            {
+                // Close only the narrow join between the two exterior wall runs.
+                group.Box("common-plate-west", BlockRole.Shell, 0, Skirt, y0, y1, -Half, Half);
+                group.Box("common-plate-east", BlockRole.Shell, Length - Skirt, Length, y0, y1, -Half, Half);
+                group.Box("common-plate-near", BlockRole.Shell, Skirt, Length - Skirt, y0, y1, -Half, -Half + Skirt);
+                group.Box("common-plate-far", BlockRole.Shell, Skirt, Length - Skirt, y0, y1, Half - Skirt, Half);
+            }
             group.Box(Plug, BlockRole.Plug, HatchX, endHatch, y0, y1, -halfHatch, halfHatch);
         }
 

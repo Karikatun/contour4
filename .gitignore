@@ -1,6 +1,8 @@
 # Local build outputs and verification evidence
 /build/
 /local-evidence/
+/playtest/VanillaCoop/PhotonApps.local.psd1
+/prototype/room-concepts/l03-rebuild-v109/L03.blend[0-9]*
 /prototype/ring/dist/
 
 # Unity-generated files in the two authoring projects

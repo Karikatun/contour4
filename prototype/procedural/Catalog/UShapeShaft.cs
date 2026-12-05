@@ -41,7 +41,7 @@ namespace Contour4.Procedural.Catalog
             var endpoint = group.Door($"{id}-top", id, At(armLength, 0), Cargo.Cart,
                 mapPoint: new Vector2(armLength, 0));
             var portal = group.Door($"{id}-door-portal", id, new ModulePose(arm.Point(5.1f, 0, armHalf), arm.Right, arm.Up),
-                Cargo.Hand, DockUse.DoorPortal, Carry, 2.5f, mapPoint: new Vector2(5.1f, armHalf));
+                Cargo.Hand, DockUse.DoorPortal, Carry, RoomOpening.HandHeight, mapPoint: new Vector2(5.1f, armHalf));
             group.SweptHall($"{id}-bridge", bridge, Wide, Height);
             group.MapFloor($"{id}-bridge", bridge[0], new Vector2(0, -Wide / 2), new Vector2(4 * System.MathF.PI, -Wide / 2),
                 new Vector2(4 * System.MathF.PI, Wide / 2), new Vector2(0, Wide / 2));

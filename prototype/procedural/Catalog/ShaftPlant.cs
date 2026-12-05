@@ -56,7 +56,7 @@ namespace Contour4.Procedural.Catalog
             room.Roof(0, length, ceiling, -7.5f, 7.5f);
             var west = room.Door("freight-entry", "ground", Pose(0, 0, 0, -Vector3.UnitX), Cargo.Cart);
             var upper = room.Door("upper-exit", "upper-landing", Pose(length, topY, stairLine),
-                Cargo.Hand, width: cupboardAnnex ? Carry : 1.8f, height: 2.5f, depth: 2.5f);
+                Cargo.Hand, width: Carry, height: RoomOpening.HandHeight, depth: 2.5f);
             room.RectangleWalls(0, length, 0, ceiling, -7.5f, 7.5f, west: west, east: upper);
             if (cupboardAnnex)
             {

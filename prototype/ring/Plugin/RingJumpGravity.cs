@@ -496,7 +496,7 @@ internal sealed partial class RingRuntime
             player.angularVelocity = change * player.angularVelocity;
         controller.Velocity = change * controller.Velocity;
         if (AvatarBody(avatar) is Rigidbody avatarBody && avatarBody)
-            new BodyMove(avatarBody, pivot, pivot, change).Apply();
+            new BodyMove(avatarBody, new NativeRaidPortalCargo.Motion(pivot, pivot, change)).Apply();
 
         if (grabber && grabber.grabbed)
         {
@@ -656,7 +656,7 @@ internal sealed partial class RingRuntime
                 code[matches[1] - 4].StoresField(charge) && code[matches[1] - 5].opcode == OpCodes.Sub;
             if (!Bound)
             {
-                Debug.LogError("[Contour4Ring] Native jump acceptance differs from R.E.P.O. 0.5.2; stock turning retained.");
+                Debug.LogError("[Contour4Ring] Unexpected native jump acceptance instructions; stock turning retained.");
                 return code;
             }
 
@@ -708,7 +708,7 @@ internal sealed partial class RingRuntime
             Bound = turns.Length == 1 && jumpForce.Length == 1 && movement.Length == 1;
             if (!Bound)
             {
-                Debug.LogError("[Contour4Ring] Native jump motion differs from R.E.P.O. 0.5.2; stock turning retained.");
+                Debug.LogError("[Contour4Ring] Unexpected native jump motion instructions; stock turning retained.");
                 return;
             }
 

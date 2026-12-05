@@ -5,8 +5,11 @@ namespace Contour4.NativeRaid.Runtime
 {
     internal sealed class CabinetFront
     {
+        internal string Id { get; }
         internal Rigidbody Body { get; }
         internal IReadOnlyList<Collider> Parts { get; }
+        internal bool Hinged { get; }
+        internal bool Detachable { get; set; }
 
         internal static Rigidbody MountAnchor(Transform room)
         {
@@ -16,19 +19,31 @@ namespace Contour4.NativeRaid.Runtime
             return anchor;
         }
 
-        internal CabinetFront(Transform pivot, Collider[] parts, Rigidbody mount, float angle, float travel)
+        internal CabinetFront(string id, Rigidbody body, IReadOnlyList<Collider> parts, bool hinged)
         {
+            Id = id;
+            Body = body;
             Parts = parts;
+            Hinged = hinged;
+        }
+
+        internal CabinetFront(string id, Transform pivot, Collider[] parts, Rigidbody mount, float angle, float travel)
+        {
+            Id = id;
+            Parts = parts;
+            Hinged = travel == 0;
             Body = pivot.gameObject.AddComponent<Rigidbody>();
             Body.mass = 5f;
             Body.useGravity = false;
-            Body.linearDamping = 8f;
-            Body.angularDamping = 6f;
+            // Match the stock Desert Resort wardrobe door. A drawer retains
+            // its stronger damping along the slide.
+            Body.linearDamping = Hinged ? 0f : 8f;
+            Body.angularDamping = Hinged ? .05f : 6f;
             Body.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
             Body.solverIterations = 12;
             Body.solverVelocityIterations = 4;
 
-            if (travel == 0)
+            if (Hinged)
             {
                 var hinge = pivot.gameObject.AddComponent<HingeJoint>();
                 hinge.axis = Vector3.up;

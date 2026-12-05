@@ -1,4 +1,41 @@
-# «Контур‑4» 0.3.9 · ветка сложности рейда
+# Сборка «Контура-4» 0.3.57
+
+Карта рассчитана на R.E.P.O. 0.5.4, Steam build 26893562. Откройте PowerShell 7 в корне репозитория. Понадобятся .NET SDK 10.0.404, библиотеки установленной игры, BepInExPack 5.4.2305, REPOLib 4.5.1 и установочный ZIP Contour4Valuables 0.2.7. Точные имена файлов и SHA-256 закреплены в [input-lock.json](input-lock.json).
+
+## Собрать установочный ZIP
+
+В рабочей папке проекта зависимость хранится по пути `contour4-valuables/dist/Contour4Valuables-0.2.7.zip`. Укажите путь к своей копии пакета. SHA-256 проверяемого ZIP `BB0982F690E20B81405E8CC0D90D7FA4367140C5C6D5499031B6994607046BFC`.
+
+~~~powershell
+./release/Build-Local.ps1 `
+    -GameManaged '<путь к REPO_Data/Managed>' `
+    -BepInExCore '<путь к BepInEx/core>' `
+    -RepoLibPath '<путь к REPOLib.dll>' `
+    -ValuablesPackage '<путь к Contour4Valuables-0.2.7.zip>' `
+    -Output ./build/contour4-0.3.57
+~~~
+
+Скрипт проверяет закреплённые зависимости, четыре бандла из `release/bundles` и `contour4-l03.roompack`, собирает обе DLL и сверяет состав пары пакетов. В новом каталоге вывода появятся `Contour4-0.3.57.zip`, `build-inputs.json`, `build.log` и `package-pair.json`. Для сравнения сборок используйте SHA-256 записей из `package-pair.json`. Время записей может менять хеш целого ZIP. При наличии исходного пакета 0.3.56 его можно передать через `-Predecessor` для извлечения тех же четырёх бандлов.
+
+## Экспортировать Л-03 V109
+
+Используйте Blender 4.5.14. Исходная сцена, FBX, таблица материалов, текстуры и данные размещения находятся в [каталоге Л-03](../prototype/room-concepts/l03-rebuild-v109). Экспорт создаёт roompack, каталог C# и квитанцию в новом каталоге. Проверка повторно читает сцену и готовый roompack, сопоставляет коллайдеры, сетки и точки добычи.
+
+~~~powershell
+$blender = '<путь к Blender 4.5.14>'
+$scene = './prototype/room-concepts/l03-rebuild-v109/L03.blend'
+$out = './build/l03-export'
+& $blender --background --factory-startup --disable-autoexec $scene --python-exit-code 1 `
+    --python ./prototype/ring/Authoring/Build-L03V109Roompack.py -- --output $out
+& $blender --background --factory-startup --disable-autoexec $scene --python-exit-code 1 `
+    --python ./prototype/ring/Authoring/Verify-L03V109Roompack.py -- $out
+~~~
+
+Для воспроизведения 0.3.57 сборка берёт закреплённый [roompack](contour4-l03.roompack). При контрольном экспорте Blender повторил байты каталога и всех записей roompack, кроме младших разрядов координат в `meshes.bin`. Офлайн-проверку прошли 739 сеток, 84 148 треугольников, 119 коллайдеров и 47 точек опоры для добычи. Игровая проверка с хостом и гостем остаётся отдельным этапом.
+
+## Историческая инструкция для 0.3.9
+
+Команды и замеры ниже относятся к [дереву 0.3.9](https://github.com/Karikatun/contour4/tree/08da17f4b0326756a499a4c2a63c144dc28924df).
 
 Для сборки распакуйте архив исходников и откройте PowerShell 7 в его корне. Используйте .NET SDK 10.0.404 и локальные зависимости из R.E.P.O. 0.5.2, BepInExPack 5.4.2305, REPOLib 4.5.1 и Contour4Valuables 0.2.4. Контрольные суммы зависимостей и ресурсов перечислены в release/input-lock.json.
 

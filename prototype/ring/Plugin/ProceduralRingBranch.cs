@@ -9,6 +9,7 @@ namespace SpaceJourney;
 
 internal static class ProceduralRingBranch
 {
+    internal static readonly Vector2 EntranceOpening = new(4.5f, 4f);
     private const string Entry = "Quota/Markers/Quota__South_Truck";
 
     internal static RaidPrefabBranch Describe(GameObject prefab)
@@ -20,9 +21,9 @@ internal static class ProceduralRingBranch
         var entrance = new Pose(root.InverseTransformPoint(entry.position),
             Quaternion.Inverse(root.rotation) * entry.rotation);
         // Quota__South_Truck is authored as a cart dock of 3.6 × 3.2 before the 1.25 grid scale.
-        return new RaidPrefabBranch("test-ring", reservation, entrance, new Vector2(4.5f, 4f),
+        return new RaidPrefabBranch("test-ring", reservation, entrance, EntranceOpening,
             RingRuntime.PortalPairCount, host => Mount(prefab, host, reservation), DescribeOutline(root, entry),
-            RingRoomNavigation.Collect);
+            RingRoomNavigation.Collect, RingRoomNavigation.NetworkPortals);
     }
 
     private static RaidPlanarLayout.BranchOutline DescribeOutline(Transform root, Transform entrance)

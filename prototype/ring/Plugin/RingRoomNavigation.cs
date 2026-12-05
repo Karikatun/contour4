@@ -24,6 +24,44 @@ internal static class RingRoomNavigation
         return (floors[entrance], floors.Values.ToArray(), decks.ToArray(), doors.ToArray());
     }
 
+    internal static NativeRaidPortal[] NetworkPortals(Transform host, RaidFloor[] floors)
+    {
+        var ring = host.GetComponent<RingRuntime>();
+        var byRoom = floors.ToDictionary(floor => floor.RoomId, StringComparer.Ordinal);
+        return ring.Portals.SelectMany(pair =>
+        {
+            string id = $"test-ring/{pair.A.Room.name}/{pair.B.Room.name}";
+            var a = MakeEnd(pair.A);
+            var b = MakeEnd(pair.B);
+            return new[] { Direction("-a", a, b, pair.B), Direction("-b", b, a, pair.A) };
+
+            NativeRaidPortal Direction(string suffix,
+                (Transform Plane, Transform Pad, RaidFloor Floor, RaidPortalKind Kind, Vector2 Size) from,
+                (Transform Plane, Transform Pad, RaidFloor Floor, RaidPortalKind Kind, Vector2 Size) to, PortalEnd exit) =>
+                new NativeRaidPortal(id + suffix, from.Plane, to.Plane, from.Size, from.Floor, to.Floor,
+                    from.Kind, to.Kind, from.Pad, to.Pad, 0f, exit.Upper ? exit.TryFindHatchLanding : null,
+                    PortalEnd.HatchSearchDistance);
+
+            (Transform Plane, Transform Pad, RaidFloor Floor, RaidPortalKind Kind, Vector2 Size) MakeEnd(PortalEnd end)
+            {
+                var floor = byRoom[$"test-ring/{end.Room.name}"];
+                var plane = RaidAssembly.Child(host, id + " " + end.Room.name + " plane");
+                plane.SetPositionAndRotation(end.Center, end.Orientation);
+                var pad = RaidAssembly.Child(host, id + " " + end.Room.name + " landing");
+                Vector3 start = end.Marker.position - end.Normal * ApproachDepth;
+                Vector3 facing = end.Upper ? end.ScreenUp : -end.Normal;
+                if (end.Upper)
+                {
+                    if (!end.TryFindHatchLanding(end.Center, out start))
+                        throw new InvalidOperationException($"{id}: no clear hatch landing in {end.Room.name}.");
+                }
+                pad.SetPositionAndRotation(start, Quaternion.LookRotation(facing, floor.Up));
+                return (plane, pad, floor, end.Upper ? RaidPortalKind.Upper : RaidPortalKind.Door,
+                    new Vector2(end.Width, end.Height));
+            }
+        }).ToArray();
+    }
+
     private static RaidAperture Aperture(PortalEnd end, RaidFloor floor)
     {
         var frame = RaidAssembly.Child(end.Marker, "Navigation portal plane");
@@ -73,6 +111,10 @@ internal static class RingRoomNavigation
 
         var support = new List<Collider> { floor };
         if (ramp) support.Add(ramp);
+        var doorwayFloors = room.Find("Markers").GetComponentsInChildren<BoxCollider>()
+            .Where(collider => collider.name == "Doorway support" && collider.enabled && !collider.isTrigger).ToArray();
+        solids = solids.Concat(doorwayFloors).ToArray();
+        support.AddRange(doorwayFloors);
         if (entranceCollar)
         {
             solids = solids.Append(entranceCollar).ToArray();

@@ -6,20 +6,25 @@ namespace Contour4.Procedural.Catalog
 {
     public static class CalibrationSector
     {
-        public static GrayModule Create()
+        public static GrayModule Create() => Create(freightExit: false);
+
+        internal static GrayModule CreateWithFreightExit() => Create(freightExit: true);
+
+        private static GrayModule Create(bool freightExit)
         {
             var room = new GrayBuilder("calibration-sector", 15, 22.5f);
             room.Floor("ground", 0, 22.5f, 0, -7.5f, 7.5f);
             room.Roof(0, 22.5f, Height, -7.5f, 7.5f);
             var west = room.Door("main-entry", "ground", Pose(0, 0, 0, -Vector3.UnitX), Cargo.Cart);
             var east = room.Door("equipment-exit", "ground", Pose(22.5f, 0, 0), Cargo.Cart,
-                DockUse.Physical | DockUse.DoorPortal);
+                freightExit ? DockUse.Physical : DockUse.Physical | DockUse.DoorPortal);
             room.RectangleWalls(0, 22.5f, 0, Height, -7.5f, 7.5f, west: west, east: east);
             room.Box("calibration-stand", BlockRole.Obstacle, 8, 14.5f, 0, 2.5f, -2, 2);
             room.Module.Landmarks.Add("equipment", new Vector3(5.8f, 0, 0));
             room.Route("heavy-equipment-approach", west.Id, "equipment", Cargo.Cart,
                 Pose(-1.8f, 0, 0), Pose(5.8f, 0, 0));
-            foreach (float side in new[] { -1f, 1f })
+            // The far aisle clears the catalog low lab table with the loaded cart envelope.
+            foreach (float side in freightExit ? new[] { 1f, -1f } : new[] { -1f, 1f })
             {
                 float lane = 4.5f * side;
                 room.Route(side < 0 ? "near-aisle" : "far-aisle", west.Id, east.Id, Cargo.Cart,

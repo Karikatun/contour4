@@ -11,18 +11,20 @@ namespace Contour4.NativeRaid.Runtime
         internal void Apply(Transform stage, Rigidbody observer, IEnumerable<Rigidbody> actors,
             Vector3 sourcePivot, Quaternion turn, ISet<Rigidbody> portalLoad = null)
         {
+            float step = Time.fixedDeltaTime;
             Vector3 pivot = observer.position;
-            var observerPose = new BodyPose(observer, pivot, pivot, Quaternion.identity);
+            var observerPose = new BodyPose(observer, pivot, pivot, Quaternion.identity, step);
             foreach (var body in actors)
             {
                 if (body && body != observer && (portalLoad == null || !portalLoad.Contains(body)))
-                    moves.Add(new BodyPose(body, sourcePivot, pivot, turn));
+                    moves.Add(new BodyPose(body, sourcePivot, pivot, turn, step));
             }
             stage.SetPositionAndRotation(pivot + turn * (stage.position - sourcePivot), turn * stage.rotation);
             foreach (BodyPose move in moves) move.Apply();
-            moves.Clear();
             if (observer.transform.IsChildOf(stage)) observerPose.Apply();
             Physics.SyncTransforms();
+            foreach (BodyPose move in moves) move.ReframeLoad(turn, step);
+            moves.Clear();
         }
 
         private readonly struct BodyPose
@@ -31,8 +33,9 @@ namespace Contour4.NativeRaid.Runtime
             private readonly Vector3 position, velocity, angularVelocity;
             private readonly Quaternion rotation;
             private readonly bool asleep;
+            private readonly PendingBodyLoad load;
 
-            internal BodyPose(Rigidbody body, Vector3 pivot, Vector3 destination, Quaternion turn)
+            internal BodyPose(Rigidbody body, Vector3 pivot, Vector3 destination, Quaternion turn, float step)
             {
                 this.body = body;
                 position = destination + turn * (body.position - pivot);
@@ -40,6 +43,7 @@ namespace Contour4.NativeRaid.Runtime
                 velocity = turn * body.linearVelocity;
                 angularVelocity = turn * body.angularVelocity;
                 asleep = body.IsSleeping();
+                load = new PendingBodyLoad(body, turn, step);
             }
 
             internal void Apply()
@@ -53,6 +57,8 @@ namespace Contour4.NativeRaid.Runtime
                 body.angularVelocity = angularVelocity;
                 if (asleep) body.Sleep();
             }
+
+            internal void ReframeLoad(Quaternion turn, float step) => load.Reframe(body, turn, step);
         }
     }
 }

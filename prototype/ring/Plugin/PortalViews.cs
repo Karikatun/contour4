@@ -1,5 +1,8 @@
 using System.Collections.Generic;
+using FormattableString = System.FormattableString;
+using Contour4.NativeRaid;
 using Contour4.NativeRaid.Runtime;
+using Contour4.Procedural.Navigation;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.PostProcessing;
@@ -9,6 +12,14 @@ namespace SpaceJourney;
 [DefaultExecutionOrder(1000)]
 internal sealed class PortalViews : MonoBehaviour
 {
+    private const float ArrivalDuration = .20f;
+    private const float ArrivalSettleStart = .14f;
+    private const float ArrivalSettleEnd = .18f;
+    private const float DoorClipDepth = .001f;
+    private const float DoorEyeSkin = .002f;
+    private const float ArrivalClipFade = .08f;
+    private const float FlushDoorArrivalDuration = .12f;
+    private const float FlushDoorFirstRenderTimeout = 1f;
     private static readonly List<PortalViews> active = new();
     private static int lastBudgetRender = -1;
     private readonly List<View> views = new();
@@ -18,12 +29,15 @@ internal sealed class PortalViews : MonoBehaviour
     private Texture2D budgetCap;
     private readonly List<View> rendered = new();
     private readonly TargetPool targets = new();
+    private bool hasInsetDoors;
     private readonly Plane[] frustum = new Plane[6];
     private CommandBuffer panels;
     private Camera source;
     private RingRuntime ring;
     private PortalCargoPresentation cargoPresentation;
+    private PortalPlayerPresentation playerPresentation;
     private System.Func<Vector3, float, NativeRaidPortal> proceduralCameraSide;
+    private System.Func<Vector3, float, NativeRaidPortal> proceduralCameraClamp;
     private Light portalFlashlight;
     private readonly PortalFlashlightAperture shiftedFlashlightAperture = new();
     private Light shiftedFlashlight;
@@ -32,6 +46,18 @@ internal sealed class PortalViews : MonoBehaviour
     private bool wasDefaultView;
     private bool shiftedEye;
     private bool listening;
+    private NativeRaidPortal doorArrival;
+    private Vector3 arrivalOffset;
+    private Vector3? arrivalReferenceEye;
+    private double arrivalTime;
+    private int arrivalFrame;
+    private Matrix4x4 originalProjection;
+    private bool wasDefaultProjection;
+    private bool clippedArrival;
+    private NativeRaidPortal tracedDoor;
+    private double traceUntil;
+    private double traceFixedTime;
+    private DoorFrameSample previousDoorFrame;
 
     internal void Initialize(RingRuntime ring)
     {
@@ -57,7 +83,10 @@ internal sealed class PortalViews : MonoBehaviour
         Mesh mesh = quad.GetComponent<MeshFilter>().sharedMesh;
         Destroy(quad);
         foreach (var (entry, exit) in crossings)
+        {
             views.Add(new View(transform, mesh, entry, exit));
+            hasInsetDoors |= entry.DoorInset > 0f;
+        }
         foreach (var view in views)
             view.PrepareNestedViews(views);
         visible.Capacity = views.Count;
@@ -68,8 +97,191 @@ internal sealed class PortalViews : MonoBehaviour
 
     private void OnEnable() => StartRendering();
 
-    internal void BindCargoPresentation(IReadOnlyList<NativeRaidPortal> portals) =>
-        cargoPresentation = new PortalCargoPresentation(gameObject.scene, portals);
+    internal void BindCargoPresentation(IReadOnlyList<NativeRaidPortal> portals, bool cooperative = false) =>
+        cargoPresentation = new PortalCargoPresentation(gameObject.scene, portals, cooperative);
+
+    internal void ShowCartTransit(PhysGrabObject[] items, NativeRaidPortal crossing, Vector3 departure) =>
+        cargoPresentation?.StartTransit(items, crossing, departure);
+
+    internal void StopCartTransit(PhysGrabObject item) => cargoPresentation?.StopTransit(item);
+
+    internal void BindPlayerPresentation(IReadOnlyList<NativeRaidPortal> portals) =>
+        playerPresentation = new PortalPlayerPresentation(gameObject.scene, portals);
+
+    internal void BindCameraClamp(System.Func<Vector3, float, NativeRaidPortal> cameraClamp) =>
+        proceduralCameraClamp = cameraClamp;
+
+    internal void ShowDoorArrival(NativeRaidPortal portal, Vector3 previousFeet, Vector3 departure, Quaternion departureRotation,
+        Rigidbody body, bool crossed, bool compensate, Vector3? departureEye = null)
+    {
+        if (!portal.Door) return;
+        Vector3 landing = body.position;
+        Vector3 opticalLanding = portal.MapPoint(departure);
+        if (NativeRaidFeature.MapDiagnostics is { } diagnostics && (crossed || tracedDoor != portal))
+            StartDoorTrace(portal, previousFeet, departure, departureRotation, body, crossed, opticalLanding, diagnostics);
+        if (!crossed || !compensate) return;
+        ClearDoorArrival();
+        Vector3 difference = opticalLanding - landing;
+        if (portal.DoorInset == 0f && departureEye is Vector3 eye && Finite(eye))
+            arrivalReferenceEye = portal.Exit.InverseTransformPoint(portal.MapPoint(eye));
+        if (!arrivalReferenceEye.HasValue && difference.sqrMagnitude <= .0001f) return;
+        doorArrival = portal;
+        arrivalOffset = portal.Exit.InverseTransformDirection(difference);
+        arrivalTime = Time.realtimeSinceStartupAsDouble;
+        arrivalFrame = Time.frameCount;
+    }
+
+    internal void ClearDoorArrival()
+    {
+        doorArrival = null;
+        arrivalReferenceEye = null;
+    }
+
+    private bool TryGetArrivalEye(Camera main, Vector3 eye, Quaternion rotation, NativeRaidPortal clamp,
+        out Vector3 corrected, out float clipBlend, out float clipDepth)
+    {
+        corrected = eye;
+        clipBlend = clipDepth = 0f;
+        if (doorArrival == null) return false;
+        double now = Time.realtimeSinceStartupAsDouble;
+        float elapsed = (float)(now - arrivalTime);
+        bool inset = doorArrival.DoorInset > 0f;
+        // Give the first valid view a separate timeout from the rendered settle.
+        float duration = inset ? ArrivalDuration :
+            arrivalReferenceEye.HasValue ? FlushDoorFirstRenderTimeout : FlushDoorArrivalDuration;
+        if (!doorArrival.Exit || elapsed >= duration || main.orthographic || main.stereoEnabled)
+        {
+            ClearDoorArrival();
+            return false;
+        }
+
+        if (clamp != null && clamp.Entrance != doorArrival.Exit) return false;
+
+        if (Time.frameCount == arrivalFrame) elapsed = 0f;
+        var mouth = doorArrival.Exit;
+        Vector3 native = mouth.InverseTransformPoint(eye);
+        if (!Finite(native)) return false;
+        if (!inset)
+        {
+            Vector3 roomEye = FlushDoorRoomEye(native);
+            // The stock eye can advance again in LateUpdate after the physics transfer.
+            // Anchor the first rendered pose to the same optical sample from the other side.
+            if (arrivalReferenceEye is Vector3 reference)
+            {
+                arrivalOffset = FlushDoorRoomEye(reference) - roomEye;
+                arrivalReferenceEye = null;
+                arrivalTime = now;
+                arrivalFrame = Time.frameCount;
+                elapsed = 0f;
+            }
+            roomEye = FlushDoorRoomEye(roomEye + arrivalOffset *
+                (1f - Mathf.SmoothStep(0f, 1f, elapsed / FlushDoorArrivalDuration)));
+            if (!Finite(roomEye)) return false;
+            corrected = mouth.TransformPoint(roomEye);
+            return (corrected - eye).sqrMagnitude > 1e-8f;
+        }
+
+        float weight = ArrivalWeight(elapsed);
+        Vector3 optical = native + arrivalOffset * weight;
+        if (!Finite(optical)) return false;
+        Vector3 look = mouth.InverseTransformDirection(rotation * Vector3.forward);
+        ResolveArrivalDepth(native.z, optical, look, doorArrival.HalfWidth, doorArrival.HalfHeight, elapsed, clamp != null,
+            out optical.z, out clipBlend, out clipDepth);
+        corrected = mouth.TransformPoint(optical);
+        return true;
+    }
+
+    private static Vector3 FlushDoorRoomEye(Vector3 eye)
+    {
+        eye.z = Mathf.Min(eye.z, -DoorEyeSkin);
+        return eye;
+    }
+
+    private static bool Finite(Vector3 point) =>
+        float.IsFinite(point.x) && float.IsFinite(point.y) && float.IsFinite(point.z);
+
+    private static void ResolveArrivalDepth(float nativeDepth, Vector3 optical, Vector3 look, float halfWidth, float halfHeight,
+        float elapsed, bool clampAtMouth,
+        out float depth, out float clipBlend, out float clipDepth)
+    {
+        float inside = Mathf.Clamp(-nativeDepth, DoorEyeSkin, ArrivalClipFade);
+        float safeDepth = Mathf.Min(-inside, optical.z);
+        float lookWeight = 0f;
+        if (float.IsFinite(look.x) && float.IsFinite(look.y) && float.IsFinite(look.z) && look.z < -.05f)
+        {
+            float distance = Mathf.Max(0f, optical.z + DoorClipDepth) / -look.z;
+            float clearance = Mathf.Min(halfWidth - Mathf.Abs(optical.x + look.x * distance),
+                halfHeight - Mathf.Abs(optical.y + look.y * distance));
+            lookWeight = Mathf.SmoothStep(0f, 1f, clearance / .20f) *
+                Mathf.SmoothStep(0f, 1f, (-look.z - .05f) / .20f);
+        }
+        float stockDepth = clampAtMouth ? -DoorEyeSkin : nativeDepth;
+        float roomDepth = Mathf.Min(-inside, stockDepth);
+        float settle = Mathf.SmoothStep(0f, 1f, (elapsed - ArrivalSettleStart) / (ArrivalSettleEnd - ArrivalSettleStart));
+        depth = Mathf.Lerp(Mathf.Lerp(safeDepth, optical.z, lookWeight), roomDepth, settle);
+        // Keep full portal clipping until the eye is inside. Finish the projection
+        // handoff at the room-side depth before releasing the last eye offset.
+        clipBlend = Mathf.SmoothStep(0f, 1f, (depth + inside) / inside);
+        float release = Mathf.SmoothStep(0f, 1f, (elapsed - ArrivalSettleEnd) / (ArrivalDuration - ArrivalSettleEnd));
+        depth = Mathf.Lerp(depth, stockDepth, release);
+        clipDepth = Mathf.Max(DoorClipDepth, DoorClipDepth - depth);
+    }
+
+    private void StartDoorTrace(NativeRaidPortal portal, Vector3 previousFeet, Vector3 departure, Quaternion departureRotation,
+        Rigidbody body, bool crossed, Vector3 opticalLanding, BepInEx.Logging.ManualLogSource diagnostics)
+    {
+        tracedDoor = portal;
+        traceFixedTime = Time.fixedTimeAsDouble;
+        traceUntil = Time.realtimeSinceStartupAsDouble + ArrivalDuration + .06;
+        var entry = portal.Entrance;
+        var exit = portal.Exit;
+        Vector3 landing = body.position;
+        string entrySupport = DoorSupport(portal.EntryFloor, entry, portal.HalfHeight, departure);
+        string exitSupport = crossed ? DoorSupport(portal.ExitFloor, exit, portal.HalfHeight, landing) : "unprobed";
+        diagnostics.LogInfo(FormattableString.Invariant($"[Contour4 Door] portal={portal.Id} fixed={traceFixedTime:F5} frame={Time.frameCount} crossed={crossed} inset={portal.DoorInset:F4} halfSize=({portal.HalfWidth:F4},{portal.HalfHeight:F4}) entry={entry.position:F4}/{entry.rotation:F5} exit={exit.position:F4}/{exit.rotation:F5} entryUp={portal.EntryFloor.Up:F5} exitUp={portal.ExitFloor.Up:F5} previousFeet={previousFeet:F5} departure={departure:F5}/{departureRotation:F5} opticalFeet={opticalLanding:F5} actualFeet={landing:F5}/{body.rotation:F5} support.entry={entrySupport} support.exit={exitSupport}"));
+        if (previousDoorFrame.Ready)
+            LogDoorFrame(previousDoorFrame, "previous", diagnostics);
+    }
+
+    private static string DoorSupport(RaidFloor floor, Transform frame, float halfHeight, Vector3 feet)
+    {
+        string identity = floor.RoomId + "/" + floor.FloorId;
+        return CoopPortalClearance.TryDoorDeckSupport(floor, frame, halfHeight, feet, out var support)
+            ? FormattableString.Invariant($"{identity}/{support.collider.name}#{support.collider.GetInstanceID()}:{support.point:F5}/{support.normal:F5}")
+            : identity + "/none";
+    }
+
+    private void RecordDoorFrame(Camera main, Vector3 nativeEye, Quaternion nativeRotation, Vector3 eye, Quaternion rotation,
+        Matrix4x4 projection, string mode, float clipBlend, float clipDepth)
+    {
+        if (NativeRaidFeature.MapDiagnostics is not { } diagnostics) return;
+        previousDoorFrame = new DoorFrameSample(Time.frameCount, Time.realtimeSinceStartupAsDouble, nativeEye,
+            nativeRotation, eye, rotation, projection.GetRow(2), main.projectionMatrix.GetRow(2), mode, clipBlend, clipDepth);
+        if (tracedDoor == null) return;
+        RaidFrameDiagnostics.RecordDoorTrace();
+        LogDoorFrame(previousDoorFrame, "render", diagnostics);
+        if (previousDoorFrame.Time >= traceUntil) tracedDoor = null;
+    }
+
+    private void LogDoorFrame(DoorFrameSample sample, string phase, BepInEx.Logging.ManualLogSource diagnostics) =>
+        diagnostics.LogInfo(FormattableString.Invariant($"[Contour4 Door Frame] portal={tracedDoor.Id} fixed={traceFixedTime:F5} frame={sample.Frame} realtime={sample.Time:F5} phase={phase} mode={sample.Mode} native={sample.NativeEye:F5}/{sample.NativeRotation:F5} drawn={sample.Eye:F5}/{sample.Rotation:F5} nativeProjectionZ={sample.Projection:F6} drawnProjectionZ={sample.RenderProjection:F6} clipBlend={sample.ClipBlend:F5} clipDepth={sample.ClipDepth:F5}"));
+
+    private readonly struct DoorFrameSample(int frame, double time, Vector3 nativeEye, Quaternion nativeRotation,
+        Vector3 eye, Quaternion rotation, Vector4 projection, Vector4 renderProjection, string mode, float clipBlend, float clipDepth)
+    {
+        internal readonly int Frame = frame;
+        internal readonly double Time = time;
+        internal readonly Vector3 NativeEye = nativeEye, Eye = eye;
+        internal readonly Quaternion NativeRotation = nativeRotation, Rotation = rotation;
+        internal readonly Vector4 Projection = projection, RenderProjection = renderProjection;
+        internal readonly string Mode = mode;
+        internal readonly float ClipBlend = clipBlend, ClipDepth = clipDepth;
+        internal bool Ready => Mode != null;
+    }
+
+    private static float ArrivalWeight(float elapsed) => 1f - Mathf.SmoothStep(0f, 1f, elapsed / ArrivalDuration);
+
+    private static float PanelDepthBias(float inset) => inset > 0f ? .002f : 0f;
 
     private void StartRendering()
     {
@@ -100,6 +312,7 @@ internal sealed class PortalViews : MonoBehaviour
         }
         panels.Clear();
         cargoPresentation?.Refresh(main);
+        playerPresentation?.BeginFrame();
         if (ring)
             ring.RefreshPortalImages();
     }
@@ -109,10 +322,30 @@ internal sealed class PortalViews : MonoBehaviour
         if (!GameDirector.instance || main != SemiFunc.MainCamera())
             return;
         bool budgeted = UsesBudget();
+        if (budgeted && (active.Count == 0 || active[0] != this))
+            return;
+
+        try
+        {
+            RenderPortals(main, budgeted);
+        }
+        catch
+        {
+            if (budgeted)
+            {
+                foreach (var host in active)
+                    host.RestoreMainView(main);
+            }
+            else
+                RestoreMainView(main);
+            throw;
+        }
+    }
+
+    private void RenderPortals(Camera main, bool budgeted)
+    {
         if (budgeted)
         {
-            if (active.Count == 0 || active[0] != this)
-                return;
             foreach (var host in active)
             {
                 host.BeginFrame(main);
@@ -122,12 +355,14 @@ internal sealed class PortalViews : MonoBehaviour
         else
         {
             BeginFrame(main);
-            targets.Prepare(main);
+            targets.Prepare(main, hasInsetDoors);
         }
 
         Matrix4x4 cameraToWorld = main.cameraToWorldMatrix;
         Vector3 eye = cameraToWorld.GetColumn(3);
         Quaternion viewRotation = Quaternion.LookRotation(-(Vector3)cameraToWorld.GetColumn(2), cameraToWorld.GetColumn(1));
+        Vector3 nativeEye = eye;
+        Quaternion nativeRotation = viewRotation;
         float nearCorner = RingRuntime.NearCorner(main);
         var flashlight = FlashlightController.Instance ? FlashlightController.Instance.spotlight : null;
         var postProcessing = main.GetComponent<PostProcessLayer>();
@@ -139,31 +374,50 @@ internal sealed class PortalViews : MonoBehaviour
         bool flashlightWasEnabled = flashlight && flashlight.enabled;
         PortalViews owner = this;
         Crossing? ringSide = null;
-        NativeRaidPortal nativeSide = null;
+        NativeRaidPortal nativeSide = null, clamp = null;
         if (budgeted)
         {
             foreach (var host in active)
             {
-                if (!host.TryFindCameraSide(eye, nearCorner, out ringSide, out nativeSide))
+                if (!host.TryFindCameraSide(eye, nearCorner, out ringSide, out nativeSide, out clamp))
                     continue;
                 owner = host;
                 break;
             }
         }
         else
-            TryFindCameraSide(eye, nearCorner, out ringSide, out nativeSide);
+            TryFindCameraSide(eye, nearCorner, out ringSide, out nativeSide, out clamp);
 
+        bool mappedEye = ringSide.HasValue || nativeSide != null;
+        Vector3 arrivalEye = eye;
+        float clipBlend = 0f, clipDepth = 0f;
+        bool arriving = false;
+        if (!mappedEye && budgeted)
+        {
+            foreach (var host in active)
+            {
+                if (!host.TryGetArrivalEye(main, eye, viewRotation, clamp, out arrivalEye, out clipBlend, out clipDepth)) continue;
+                owner = host;
+                arriving = true;
+                break;
+            }
+        }
+        else if (!mappedEye)
+            arriving = TryGetArrivalEye(main, eye, viewRotation, clamp, out arrivalEye, out clipBlend, out clipDepth);
         try
         {
-            if (ringSide.HasValue || nativeSide != null)
+            if (mappedEye || clamp != null || arriving)
             {
-                // The camera can enter the linked room before the player's center reorients the ring.
-                Quaternion turn = ringSide is Crossing eyeSide ? eyeSide.Rotation : nativeSide.Rotation;
-                Vector3 Map(Vector3 point) => ringSide is Crossing crossing ? crossing.TransformPoint(point) : nativeSide.MapPoint(point);
                 owner.originalEye = eye;
                 owner.originalMainView = main.worldToCameraMatrix;
                 owner.wasDefaultView = NearDefaultView(owner.originalMainView, main.transform);
                 owner.shiftedEye = true;
+            }
+            if (mappedEye)
+            {
+                // The camera can enter the linked room before the player's center reorients the ring.
+                Quaternion turn = ringSide is Crossing eyeSide ? eyeSide.Rotation : nativeSide.Rotation;
+                Vector3 Map(Vector3 point) => ringSide is Crossing crossing ? crossing.TransformPoint(point) : nativeSide.MapPoint(point);
                 beam = owner.PrepareFlashlight(flashlight);
                 flashlightPrepared = true;
                 if (beam)
@@ -181,20 +435,42 @@ internal sealed class PortalViews : MonoBehaviour
                 }
                 eye = Map(eye);
                 viewRotation = turn * viewRotation;
-                main.worldToCameraMatrix = WorldToCamera(eye, viewRotation);
             }
+            else if (arriving)
+                eye = arrivalEye;
+            else if (clamp != null)
+            {
+                // The physical threshold can reject a step while the smoothed eye
+                // is beyond the visual opening. Keep that eye on the visible side.
+                var mouth = clamp.Entrance;
+                eye -= mouth.forward * (Vector3.Dot(eye - mouth.position, mouth.forward) + DoorEyeSkin);
+            }
+            if (owner.shiftedEye)
+                main.worldToCameraMatrix = WorldToCamera(eye, viewRotation);
+            if (clipBlend > 0f)
+                owner.ClipArrivalView(main, projection, owner.doorArrival.Exit, clipBlend, clipDepth);
+
+            string mode = mappedEye ? "mapped" : arriving ? "arrival" : clamp != null ? "clamp" : "native";
+            if (budgeted)
+                foreach (var host in active)
+                    host.RecordDoorFrame(main, nativeEye, nativeRotation, eye, viewRotation, projection, mode, clipBlend, clipDepth);
+            else
+                RecordDoorFrame(main, nativeEye, nativeRotation, eye, viewRotation, projection, mode, clipBlend, clipDepth);
 
             GeometryUtility.CalculateFrustumPlanes(main, frustum);
             if (budgeted)
             {
-                owner.DrawBudgeted(main, projection, eye, viewRotation, nearCorner, frustum, flashlight, beam, fog);
+                owner.DrawBudgeted(main, projection, eye, viewRotation, nearCorner, frustum, flashlight, beam, fog, mappedEye);
             }
             else
             {
+                Camera visibilityCamera = shiftedEye ? null : main;
+                Matrix4x4 worldToClip = projection * main.worldToCameraMatrix;
                 foreach (var view in views)
                 {
-                    if (!view.TryGetSurface(eye, nearCorner, frustum, out Matrix4x4 surface, out bool atDoor))
+                    if (!view.TryGetSurface(eye, nearCorner, frustum, out Matrix4x4 surface, out bool atDoor, visibilityCamera))
                         continue;
+                    if (!view.PreparePrimarySurface(worldToClip, surface, atDoor || main.stereoEnabled, out bool reduced)) continue;
                     if (!flashlightPrepared)
                     {
                         beam = PrepareFlashlight(flashlight);
@@ -203,22 +479,16 @@ internal sealed class PortalViews : MonoBehaviour
                         flashlightPrepared = true;
                     }
                     rendered.Add(view);
-                    view.Draw(main, projection, eye, viewRotation, nearCorner, surface, atDoor, panels, beam, fog, targets);
+                    view.Draw(main, projection, eye, viewRotation, nearCorner, surface, atDoor, panels, beam, fog, targets,
+                        reduced: reduced);
                 }
             }
-            if (owner.shiftedEye && beam)
+            if (mappedEye && beam)
                 beam.enabled = true;
-        }
-        catch
-        {
-            owner.RestoreMainView(main);
-            if (owner != this)
-                RestoreMainView(main);
-            throw;
         }
         finally
         {
-            if (!owner.shiftedEye && flashlight)
+            if (!mappedEye && flashlight)
                 flashlight.enabled = flashlightWasEnabled;
         }
     }
@@ -231,11 +501,13 @@ internal sealed class PortalViews : MonoBehaviour
         return false;
     }
 
-    private bool TryFindCameraSide(Vector3 eye, float nearCorner, out Crossing? ringSide, out NativeRaidPortal nativeSide)
+    private bool TryFindCameraSide(Vector3 eye, float nearCorner, out Crossing? ringSide, out NativeRaidPortal nativeSide,
+        out NativeRaidPortal clamp)
     {
         ringSide = ring ? ring.CameraSide(eye, nearCorner) : null;
         nativeSide = !ring ? proceduralCameraSide?.Invoke(eye, nearCorner) : null;
-        return ringSide.HasValue || nativeSide != null;
+        clamp = !ring && nativeSide == null ? proceduralCameraClamp?.Invoke(eye, nearCorner) : null;
+        return ringSide.HasValue || nativeSide != null || clamp != null;
     }
 
     private void PrepareBudget(Camera main)
@@ -264,11 +536,12 @@ internal sealed class PortalViews : MonoBehaviour
     }
 
     private void DrawBudgeted(Camera main, Matrix4x4 projection, Vector3 eye, Quaternion rotation, float nearCorner,
-        Plane[] planes, Light flashlight, Light shiftedBeam, Fog fog)
+        Plane[] planes, Light flashlight, Light shiftedBeam, Fog fog, bool mappedEye)
     {
         int frame = Time.frameCount;
         Matrix4x4 worldToClip = projection * main.worldToCameraMatrix;
-        var light = new FlashlightAppearance(shiftedEye ? shiftedBeam : flashlight, shiftedEye);
+        Camera visibilityCamera = shiftedEye ? null : main;
+        var light = new FlashlightAppearance(mappedEye ? shiftedBeam : flashlight, mappedEye);
         View selected = null;
         BudgetPriority best = default;
         foreach (var host in active)
@@ -276,13 +549,15 @@ internal sealed class PortalViews : MonoBehaviour
             host.visible.Clear();
             foreach (var view in host.views)
             {
-                if (!view.TryGetSurface(eye, nearCorner, planes, out Matrix4x4 surface, out bool atDoor))
+                if (!view.TryGetSurface(eye, nearCorner, planes, out Matrix4x4 surface, out bool atDoor, visibilityCamera))
                     continue;
                 float coverage = atDoor ? 1 : ScreenCoverage(worldToClip * surface);
                 int age = view.CacheAge(frame);
                 bool lightChanged = view.FlashlightChanged(light);
+                bool bodyAtDoor = host.playerPresentation?.ChangedAt(view.EntryMarker) == true ||
+                    host.cargoPresentation?.ChangedAt(view.EntryMarker) == true;
                 host.visible.Add(new VisibleSurface(view, surface, atDoor, coverage));
-                var priority = new BudgetPriority(atDoor && (lightChanged ||
+                var priority = new BudgetPriority(bodyAtDoor || atDoor && (lightChanged ||
                     !view.HasCompatibleImage(eye, rotation, projection, age, true, light)), lightChanged, age, coverage);
                 if (selected != null && !priority.Beats(best))
                     continue;
@@ -293,7 +568,7 @@ internal sealed class PortalViews : MonoBehaviour
 
         bool refresh = selected != null && lastBudgetRender != frame;
         Light beam = shiftedBeam;
-        if (refresh && !shiftedEye)
+        if (refresh && !mappedEye)
         {
             beam = PrepareFlashlight(flashlight);
             if (beam)
@@ -417,6 +692,7 @@ internal sealed class PortalViews : MonoBehaviour
     {
         if (main != source)
             return;
+        playerPresentation?.EndFrame();
         foreach (var view in rendered)
             view.ReturnTarget(targets);
         rendered.Clear();
@@ -427,11 +703,41 @@ internal sealed class PortalViews : MonoBehaviour
             source.ResetWorldToCameraMatrix();
         else
             source.worldToCameraMatrix = originalMainView;
+        if (clippedArrival)
+        {
+            clippedArrival = false;
+            if (wasDefaultProjection) source.ResetProjectionMatrix();
+            else source.projectionMatrix = originalProjection;
+        }
         if (shiftedFlashlight)
             shiftedFlashlight.enabled = true;
         shiftedFlashlight = null;
         if (portalFlashlight)
             portalFlashlight.enabled = false;
+    }
+
+    private void ClipArrivalView(Camera main, Matrix4x4 projection, Transform mouth, float blend, float depth)
+    {
+        originalProjection = projection;
+        wasDefaultProjection = projection == Matrix4x4.Perspective(main.fieldOfView, main.aspect,
+            main.nearClipPlane, main.farClipPlane);
+        clippedArrival = true;
+        Matrix4x4 clipped = main.CalculateObliqueMatrix(ApertureClipPlane(main.worldToCameraMatrix,
+            mouth.position, -mouth.forward, depth));
+        main.projectionMatrix = BlendArrivalProjection(projection, clipped, blend);
+    }
+
+    private static Matrix4x4 BlendArrivalProjection(Matrix4x4 projection, Matrix4x4 clipped, float blend)
+    {
+        projection.SetRow(2, Vector4.LerpUnclamped(projection.GetRow(2), clipped.GetRow(2), blend));
+        return projection;
+    }
+
+    private static Vector4 ApertureClipPlane(Matrix4x4 worldToCamera, Vector3 center, Vector3 inward, float depth)
+    {
+        Vector3 normal = worldToCamera.MultiplyVector(inward).normalized;
+        Vector3 point = worldToCamera.MultiplyPoint(center + inward * depth);
+        return new Vector4(normal.x, normal.y, normal.z, -Vector3.Dot(normal, point));
     }
 
     internal Vector3 UnshiftedEye(Camera camera)
@@ -444,6 +750,36 @@ internal sealed class PortalViews : MonoBehaviour
 
     private static Matrix4x4 WorldToCamera(Vector3 eye, Quaternion rotation) =>
         Matrix4x4.Scale(new Vector3(1, 1, -1)) * Matrix4x4.TRS(eye, rotation, Vector3.one).inverse;
+
+    private static bool TryProjectedBounds(Matrix4x4 clip, out Rect bounds)
+    {
+        bounds = default;
+        Vector2 low = new(float.PositiveInfinity, float.PositiveInfinity);
+        Vector2 high = new(float.NegativeInfinity, float.NegativeInfinity);
+        for (int corner = 0; corner < 4; corner++)
+        {
+            Vector4 point = clip * new Vector4((corner & 1) == 0 ? -.5f : .5f, (corner & 2) == 0 ? -.5f : .5f, 0, 1);
+            if (!float.IsFinite(point.w) || point.w < .001f) return false;
+            Vector2 uv = new(point.x / point.w, point.y / point.w);
+            if (!float.IsFinite(uv.x) || !float.IsFinite(uv.y)) return false;
+            low = Vector2.Min(low, uv);
+            high = Vector2.Max(high, uv);
+        }
+        bounds = Rect.MinMaxRect(low.x, low.y, high.x, high.y);
+        return true;
+    }
+
+    private static bool InsetPrimaryFootprint(Rect bounds, bool previouslyReduced, out bool reduced)
+    {
+        reduced = false;
+        // Leave a small raster border for a panel that clips the view edge.
+        if (bounds.xMin > 1.002f || bounds.xMax < -1.002f || bounds.yMin > 1.002f || bounds.yMax < -1.002f)
+            return false;
+        float width = Mathf.Clamp(bounds.xMax, -1f, 1f) - Mathf.Clamp(bounds.xMin, -1f, 1f);
+        float height = Mathf.Clamp(bounds.yMax, -1f, 1f) - Mathf.Clamp(bounds.yMin, -1f, 1f);
+        reduced = width <= 1.5f && height <= 1.5f && width * height * .25f <= (previouslyReduced ? .24f : .18f);
+        return true;
+    }
 
     private static bool NearDefaultView(Matrix4x4 view, Transform camera)
     {
@@ -503,7 +839,11 @@ internal sealed class PortalViews : MonoBehaviour
 
     private void OnDisable()
     {
+        ClearDoorArrival();
+        tracedDoor = null;
+        previousDoorFrame = default;
         cargoPresentation?.Clear();
+        playerPresentation?.Clear();
         if (!listening)
             return;
         listening = false;
@@ -540,13 +880,17 @@ internal sealed class PortalViews : MonoBehaviour
         private readonly float height;
         internal Transform Marker { get; }
         internal Transform Room { get; }
+        internal string RoomId { get; }
         internal bool Upper { get; }
         internal float Width => ring != null ? ring.Width : width;
         internal float Height => ring != null ? ring.Height : height;
         internal Vector3 Center => ring != null ? ring.Center : Marker.position;
+        // A compound door can share its exact plane with the perpendicular room's deck.
+        internal Vector3 PanelCenter => Center - Normal * PanelDepthBias(DoorInset);
         internal Quaternion Orientation => ring != null ? ring.Orientation : Marker.rotation;
         internal Vector3 Normal => ring != null ? ring.Normal : Marker.forward;
         internal Vector3 ScreenUp => ring != null ? ring.ScreenUp : Marker.up;
+        internal float DoorInset { get; }
 
         internal Aperture(PortalEnd ring)
         {
@@ -556,14 +900,17 @@ internal sealed class PortalViews : MonoBehaviour
             Upper = ring.Upper;
         }
 
-        internal Aperture(Transform marker, Transform room, float width, float height, bool upper)
+        internal Aperture(Transform marker, string roomId, float width, float height, bool upper, float doorInset = 0f)
         {
             Marker = marker;
-            Room = room;
+            RoomId = roomId;
             this.width = width;
             this.height = height;
             Upper = upper;
+            DoorInset = doorInset;
         }
+
+        internal bool SharesRoom(Aperture other) => RoomId != null ? RoomId == other.RoomId : other.RoomId == null && Room == other.Room;
 
         internal bool NearAperture(Vector3 point)
         {
@@ -581,13 +928,14 @@ internal sealed class PortalViews : MonoBehaviour
     private sealed class TargetPool
     {
         private readonly Stack<Target> free = new();
+        private readonly Stack<Target> halfSize = new();
         private int width, height;
 
-        internal void Prepare(Camera source)
+        internal void Prepare(Camera source, bool hasInsetDoors)
         {
             RenderTexture gameTarget = source.targetTexture;
-            int nextWidth = gameTarget ? gameTarget.width : source.pixelWidth;
-            int nextHeight = gameTarget ? gameTarget.height : source.pixelHeight;
+            int nextWidth = Mathf.Max(1, gameTarget ? gameTarget.width : source.pixelWidth);
+            int nextHeight = Mathf.Max(1, gameTarget ? gameTarget.height : source.pixelHeight);
             if (nextWidth == width && nextHeight == height)
                 return;
 
@@ -597,15 +945,26 @@ internal sealed class PortalViews : MonoBehaviour
             // Provision two main views and one nested view before the player reaches a door.
             while (free.Count < 3)
                 free.Push(new Target(width, height));
+            if (hasInsetDoors)
+                halfSize.Push(NewHalfSize());
         }
 
-        internal Target Take() => free.Count == 0 ? new Target(width, height) : free.Pop();
-        internal void Return(Target target) => free.Push(target);
+        private Target NewHalfSize() => new(Mathf.Max(1, (width + 1) / 2), Mathf.Max(1, (height + 1) / 2), reduced: true);
+
+        internal Target Take(bool reduced)
+        {
+            if (reduced) return halfSize.Count == 0 ? NewHalfSize() : halfSize.Pop();
+            return free.Count == 0 ? new Target(width, height) : free.Pop();
+        }
+
+        internal void Return(Target target) => (target.Reduced ? halfSize : free).Push(target);
 
         internal void Dispose()
         {
             while (free.Count > 0)
                 free.Pop().Dispose();
+            while (halfSize.Count > 0)
+                halfSize.Pop().Dispose();
         }
     }
 
@@ -614,9 +973,11 @@ internal sealed class PortalViews : MonoBehaviour
         internal readonly RenderTexture Color;
         internal readonly RenderTexture Depth;
         internal readonly RenderTexture FogCopy;
+        internal readonly bool Reduced;
 
-        internal Target(int width, int height, bool persistent = false)
+        internal Target(int width, int height, bool persistent = false, bool reduced = false)
         {
+            Reduced = reduced;
             Color = new RenderTexture(width, height, 0) { name = "Contour-4 portal view" };
             Depth = new RenderTexture(width, height, 24, RenderTextureFormat.Depth)
             {
@@ -653,6 +1014,7 @@ internal sealed class PortalViews : MonoBehaviour
         private readonly Transform cameraParent;
         private readonly Material material;
         private readonly Mesh mesh;
+        private readonly Bounds meshBounds;
         private readonly List<View> nestedViews = new();
         private readonly List<View> renderedNested = new();
         private readonly MaterialPropertyBlock nearSurface = new();
@@ -671,11 +1033,13 @@ internal sealed class PortalViews : MonoBehaviour
         private Vector2 cachedProjectionScale;
         private FlashlightAppearance cachedFlashlight;
         private readonly Material fogMaterial;
+        private bool usesReducedPrimary;
 
         internal View(Transform cameraParent, Mesh mesh, Aperture entry, Aperture exit)
         {
             this.cameraParent = cameraParent;
             this.mesh = mesh;
+            meshBounds = mesh.bounds;
             this.entry = entry;
             this.exit = exit;
             material = new Material(Contour4.PortalShader);
@@ -691,16 +1055,39 @@ internal sealed class PortalViews : MonoBehaviour
         {
             foreach (var next in available)
             {
-                if (next.entry.Room == exit.Room && next.entry.Marker != exit.Marker)
+                if (next.entry.SharesRoom(exit) && next.entry.Marker != exit.Marker)
                     nestedViews.Add(new View(cameraParent, mesh, next.entry, next.exit));
             }
         }
 
-        internal void Draw(Camera source, Matrix4x4 projection, Vector3 eye, Quaternion viewRotation, float nearCorner,
-            Matrix4x4 surface, bool atDoor, CommandBuffer panels, Light flashlight, Fog fog, TargetPool targets)
+        internal bool PreparePrimarySurface(Matrix4x4 worldToClip, Matrix4x4 surface, bool fullView, out bool reduced)
         {
-            target = targets.Take();
-            RenderView(source, projection, eye, viewRotation, nearCorner, flashlight, fog, targets, null);
+            reduced = false;
+            if (entry.DoorInset <= 0f || fullView || !TryProjectedBounds(worldToClip * surface, out Rect bounds))
+            {
+                usesReducedPrimary = false;
+                return true;
+            }
+
+            bool visible = InsetPrimaryFootprint(bounds, usesReducedPrimary, out reduced);
+            usesReducedPrimary = reduced;
+            return visible;
+        }
+
+        internal void Draw(Camera source, Matrix4x4 projection, Vector3 eye, Quaternion viewRotation, float nearCorner,
+            Matrix4x4 surface, bool atDoor, CommandBuffer panels, Light flashlight, Fog fog, TargetPool targets,
+            bool reduced = false, bool nested = false)
+        {
+            target = targets.Take(reduced);
+            Rect? sampled = null;
+            if (nestedViews.Count > 0 && !atDoor &&
+                TryProjectedBounds(projection * source.worldToCameraMatrix * surface, out Rect bounds))
+            {
+                // Leave one texel of room on each side for the panel's bilinear sample.
+                float x = 2f / target.Color.width, y = 2f / target.Color.height;
+                sampled = Rect.MinMaxRect(bounds.xMin - x, bounds.yMin - y, bounds.xMax + x, bounds.yMax + y);
+            }
+            RenderView(source, projection, eye, viewRotation, nearCorner, flashlight, fog, targets, null, sampled, nested);
             DrawPanel(source, eye, surface, atDoor, panels, target.Color);
         }
 
@@ -714,6 +1101,8 @@ internal sealed class PortalViews : MonoBehaviour
         }
 
         internal int CacheAge(int frame) => cachedBudget != null ? frame - cachedFrame : int.MaxValue;
+
+        internal Transform EntryMarker => entry.Marker;
 
         internal bool HasEntry(Transform marker) => entry.Marker == marker;
 
@@ -756,23 +1145,20 @@ internal sealed class PortalViews : MonoBehaviour
                 HasCompatibleImage(eye, rotation, projection, CacheAge(frame), atDoor, light) ? cachedBudget.Color : cap);
 
         private void RenderView(Camera source, Matrix4x4 projection, Vector3 eye, Quaternion viewRotation,
-            float nearCorner, Light flashlight, Fog fog, TargetPool targets, Texture cap)
+            float nearCorner, Light flashlight, Fog fog, TargetPool targets, Texture cap, Rect? sampled = null, bool nested = false)
         {
             PrepareCamera(source);
             var pose = camera.transform;
-            Quaternion rotation = exit.Orientation * Quaternion.AngleAxis(180f, Vector3.up) * Quaternion.Inverse(entry.Orientation);
             Vector3 entryCenter = entry.Center;
             Vector3 exitCenter = exit.Center;
-            pose.SetPositionAndRotation(exitCenter + rotation * (eye - entryCenter), rotation * viewRotation);
-            Vector3 inward = -exit.Normal;
-            Matrix4x4 worldToCamera = camera.worldToCameraMatrix;
-            Vector3 normal = worldToCamera.MultiplyVector(inward).normalized;
-            float clipDepth = exit.Upper ? .035f : .001f;
-            Vector3 point = worldToCamera.MultiplyPoint(exitCenter + inward * clipDepth);
+            var mapping = PortalMapping.Between(entryCenter, entry.Orientation, exitCenter, exit.Orientation);
+            Quaternion rotation = mapping.Rotation;
+            pose.SetPositionAndRotation(mapping.MapPoint(eye), rotation * viewRotation);
+            float clipDepth = exit.Upper ? .035f : DoorClipDepth;
             camera.projectionMatrix = projection;
             camera.projectionMatrix = camera.CalculateObliqueMatrix(
-                new Vector4(normal.x, normal.y, normal.z, -Vector3.Dot(normal, point)));
-            Render(projection, nearCorner, flashlight, fog, targets, cap, rotation, entryCenter, exitCenter);
+                ApertureClipPlane(camera.worldToCameraMatrix, exitCenter, -exit.Normal, clipDepth));
+            Render(projection, nearCorner, flashlight, fog, targets, cap, rotation, entryCenter, exitCenter, sampled, nested);
         }
 
         private void DrawPanel(Camera source, Vector3 eye, Matrix4x4 surface, bool atDoor, CommandBuffer panels, Texture image)
@@ -796,7 +1182,8 @@ internal sealed class PortalViews : MonoBehaviour
             panels.DrawMesh(mesh, Matrix4x4.identity, material, 0, 2, nearSurface);
         }
 
-        internal bool TryGetSurface(Vector3 eye, float nearCorner, Plane[] frustum, out Matrix4x4 surface, out bool atDoor)
+        internal bool TryGetSurface(Vector3 eye, float nearCorner, Plane[] frustum, out Matrix4x4 surface, out bool atDoor,
+            Camera visibilityCamera = null)
         {
             surface = default;
             atDoor = false;
@@ -806,7 +1193,7 @@ internal sealed class PortalViews : MonoBehaviour
             atDoor = !entry.Upper && eyeDepth >= -nearCorner && entry.NearAperture(eye);
             if (eyeDepth > 0)
                 return false;
-            Vector3 center = entry.Center;
+            Vector3 center = entry.PanelCenter;
             Quaternion orientation = entry.Orientation;
             Vector3 right = orientation * Vector3.right * entry.Width;
             Vector3 up = orientation * Vector3.up * entry.Height;
@@ -815,11 +1202,88 @@ internal sealed class PortalViews : MonoBehaviour
             if (!atDoor && !GeometryUtility.TestPlanesAABB(frustum, new Bounds(center, size + Vector3.one * .1f)))
                 return false;
             surface = Matrix4x4.TRS(center, orientation, new Vector3(entry.Width, entry.Height, 1));
+            return !atDoor || eyeDepth >= -.001f || !visibilityCamera ||
+                !HiddenFromMainCamera(visibilityCamera, surface, meshBounds, entry.Normal);
+        }
+
+        private static bool HiddenFromMainCamera(Camera source, Matrix4x4 surface, Bounds meshBounds, Vector3 normal)
+        {
+            if (source.orthographic || source.stereoEnabled || !Finite(surface)) return false;
+            float fieldOfView = source.fieldOfView;
+            float aspect = source.aspect;
+            float near = source.nearClipPlane;
+            float far = source.farClipPlane;
+            if (!(fieldOfView > 0f && fieldOfView < 180f && aspect > 0f && near > 0f && far > near) ||
+                !float.IsFinite(aspect) || !float.IsFinite(far))
+                return false;
+            Matrix4x4 projection = source.projectionMatrix;
+            if (!StockPerspective(projection, Matrix4x4.Perspective(fieldOfView, aspect, near, far)))
+                return false;
+
+            Matrix4x4 view = source.worldToCameraMatrix;
+            Matrix4x4 inverse = source.cameraToWorldMatrix;
+            Transform pose = source.transform;
+            if (!pose.lossyScale.Equals(Vector3.one) || !RigidView(view) || !RigidView(inverse))
+                return false;
+            if (!view.Equals(WorldToCamera(pose.position, pose.rotation)) &&
+                !view.Equals(Matrix4x4.Scale(new Vector3(1f, 1f, -1f)) * pose.worldToLocalMatrix))
+                return false;
+
+            // The conventional projection gives clip W = -view Z. Bound that value over
+            // the complete mesh used by DrawPanel, including the current surface scale.
+            Vector4 depth = -(view * surface).GetRow(2);
+            var gradient = new Vector3(depth.x, depth.y, depth.z);
+            var extent = new Vector3(Mathf.Abs(depth.x), Mathf.Abs(depth.y), Mathf.Abs(depth.z));
+            float furthest = Vector3.Dot(gradient, meshBounds.center) + depth.w + Vector3.Dot(extent, meshBounds.extents);
+            if (!float.IsFinite(furthest) || furthest >= -.002f) return false;
+
+            // The near pass rejects rays pointing away from the aperture before applying its
+            // width or ScreenUp. These are the extrema over the four perspective corner rays.
+            float facing = -Vector3.Dot(normal, inverse.GetColumn(2)) +
+                Mathf.Abs(Vector3.Dot(normal, inverse.GetColumn(0)) / projection.m00) +
+                Mathf.Abs(Vector3.Dot(normal, inverse.GetColumn(1)) / projection.m11);
+            return float.IsFinite(facing) && facing < -.002f;
+        }
+
+        private static bool StockPerspective(Matrix4x4 projection, Matrix4x4 stock)
+        {
+            if (!Finite(projection) || !Finite(stock) || projection.m00 <= 0f || projection.m11 <= 0f ||
+                projection.m22 > -1f || projection.m23 >= 0f || projection.m32 != -1f ||
+                projection.m01 != 0f || projection.m02 != 0f || projection.m03 != 0f ||
+                projection.m10 != 0f || projection.m12 != 0f || projection.m13 != 0f ||
+                projection.m20 != 0f || projection.m21 != 0f ||
+                projection.m30 != 0f || projection.m31 != 0f || projection.m33 != 0f)
+                return false;
+            const float tolerance = .00001f;
+            return Mathf.Abs(projection.m00 - stock.m00) <= tolerance &&
+                Mathf.Abs(projection.m11 - stock.m11) <= tolerance &&
+                Mathf.Abs(projection.m22 - stock.m22) <= tolerance &&
+                Mathf.Abs(projection.m23 - stock.m23) <= tolerance;
+        }
+
+        private static bool RigidView(Matrix4x4 view)
+        {
+            if (!Finite(view) || view.m30 != 0f || view.m31 != 0f || view.m32 != 0f || view.m33 != 1f)
+                return false;
+            Vector3 x = view.GetRow(0), y = view.GetRow(1), z = view.GetRow(2);
+            const float tolerance = .00001f;
+            return Mathf.Abs(x.sqrMagnitude - 1f) <= tolerance &&
+                Mathf.Abs(y.sqrMagnitude - 1f) <= tolerance &&
+                Mathf.Abs(z.sqrMagnitude - 1f) <= tolerance &&
+                Mathf.Abs(Vector3.Dot(x, y)) <= tolerance &&
+                Mathf.Abs(Vector3.Dot(x, z)) <= tolerance &&
+                Mathf.Abs(Vector3.Dot(y, z)) <= tolerance;
+        }
+
+        private static bool Finite(Matrix4x4 matrix)
+        {
+            for (int i = 0; i < 16; i++)
+                if (!float.IsFinite(matrix[i])) return false;
             return true;
         }
 
         private void Render(Matrix4x4 projection, float nearCorner, Light flashlight, Fog fog, TargetPool targets,
-            Texture cap, Quaternion rotation, Vector3 entryCenter, Vector3 exitCenter)
+            Texture cap, Quaternion rotation, Vector3 entryCenter, Vector3 exitCenter, Rect? sampled, bool nested)
         {
             overlays.Clear();
             if (fog != null)
@@ -842,15 +1306,21 @@ internal sealed class PortalViews : MonoBehaviour
                     flashlight.enabled = lightPasses;
                 }
                 if (nestedViews.Count > 0)
-                    DrawNested(projection, nearCorner, lightPasses ? flashlight : null, fog, targets, cap);
+                    DrawNested(projection, nearCorner, lightPasses ? flashlight : null, fog, targets, cap, sampled);
                 if (fog != null)
                     RenderSettings.fog = false;
-                camera.Render();
+                long renderStarted = RaidFrameDiagnostics.BeginPortalRender();
+                try { camera.Render(); }
+                finally
+                {
+                    if (renderStarted != 0)
+                        RaidFrameDiagnostics.EndPortalRender(renderStarted, nested, target.Color.width, target.Color.height, target.Reduced);
+                }
             }
             finally
             {
-                foreach (var nested in renderedNested)
-                    nested.ReturnTarget(targets);
+                foreach (var child in renderedNested)
+                    child.ReturnTarget(targets);
                 renderedNested.Clear();
                 if (lightPose)
                 {
@@ -891,14 +1361,20 @@ internal sealed class PortalViews : MonoBehaviour
             }
         }
 
-        private void DrawNested(Matrix4x4 projection, float nearCorner, Light flashlight, Fog fog, TargetPool targets, Texture cap)
+        private void DrawNested(Matrix4x4 projection, float nearCorner, Light flashlight, Fog fog, TargetPool targets,
+            Texture cap, Rect? sampled)
         {
             GeometryUtility.CalculateFrustumPlanes(camera, nestedFrustum);
             var pose = camera.transform;
+            Matrix4x4 clip = camera.projectionMatrix * camera.worldToCameraMatrix;
             foreach (var nested in nestedViews)
             {
                 if (!nested.TryGetSurface(pose.position, nearCorner, nestedFrustum, out Matrix4x4 surface, out bool atDoor))
                     continue;
+                // The panel samples the same screen coordinates. With positive W, the projected
+                // quad stays inside its corner bounds. The near pass needs the full view.
+                if (!atDoor && sampled is Rect parent && TryProjectedBounds(clip * surface, out Rect child) &&
+                    !parent.Overlaps(child)) continue;
 
                 if (cap)
                     nested.DrawPanel(camera, pose.position, surface, atDoor, overlays, cap);
@@ -906,7 +1382,7 @@ internal sealed class PortalViews : MonoBehaviour
                 {
                     renderedNested.Add(nested);
                     nested.Draw(camera, projection, pose.position, pose.rotation, nearCorner, surface, atDoor,
-                        overlays, flashlight, fog, targets);
+                        overlays, flashlight, fog, targets, nested: true);
                 }
             }
         }

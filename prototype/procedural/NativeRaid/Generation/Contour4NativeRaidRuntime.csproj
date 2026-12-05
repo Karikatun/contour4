@@ -10,6 +10,7 @@
   <ItemGroup>
     <Compile Include="*.cs;../Enemies/StockPortalPursuit.cs" />
     <Compile Include="../../Catalog/*.cs;../../Source/*.cs;../../Navigation/Runtime/*.cs" />
+    <EmbeddedResource Include="../Assets/truck-routes.json" LogicalName="Contour4.TruckRoutes.json" />
     <EmbeddedResource Include="../Assets/ruined-shaft-backdrop-037.jpg" LogicalName="Contour4.BridgePanorama.jpg" />
     <EmbeddedResource Include="../Assets/ruined-concrete-tile.jpg" LogicalName="Contour4.BridgeConcrete.jpg" />
     <EmbeddedResource Include="../Assets/ruined-steel-tile.jpg" LogicalName="Contour4.BridgeSteel.jpg" />
@@ -19,7 +20,6 @@
     <Reference Include="UnityEngine" HintPath="$(GameManaged)/UnityEngine.dll" Private="false" />
     <Reference Include="UnityEngine.CoreModule" HintPath="$(GameManaged)/UnityEngine.CoreModule.dll" Private="false" />
     <Reference Include="UnityEngine.ImageConversionModule" HintPath="$(GameManaged)/UnityEngine.ImageConversionModule.dll" Private="false" />
-    <Reference Include="UnityEngine.AudioModule" HintPath="$(GameManaged)/UnityEngine.AudioModule.dll" Private="false" />
     <Reference Include="Newtonsoft.Json" HintPath="$(GameManaged)/Newtonsoft.Json.dll" Private="false" />
     <Reference Include="UnityEngine.PhysicsModule" HintPath="$(GameManaged)/UnityEngine.PhysicsModule.dll" Private="false" />
     <Reference Include="UnityEngine.AIModule" HintPath="$(GameManaged)/UnityEngine.AIModule.dll" Private="false" />

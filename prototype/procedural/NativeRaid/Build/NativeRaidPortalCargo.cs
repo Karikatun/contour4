@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Contour4.NativeRaid.Runtime;
 using HarmonyLib;
@@ -8,14 +9,7 @@ namespace Contour4.NativeRaid;
 internal sealed class NativeRaidPortalCargo
 {
     private const float JambClearance = .025f;
-    private const float ExitClearance = .20f;
 
-    private static readonly AccessTools.FieldRef<PhysGrabber, PhysGrabObject> HeldObject =
-        AccessTools.FieldRefAccess<PhysGrabber, PhysGrabObject>("grabbedPhysGrabObject");
-    private static readonly AccessTools.FieldRef<PhysGrabCart, Transform> Basket =
-        AccessTools.FieldRefAccess<PhysGrabCart, Transform>("inCart");
-    private static readonly AccessTools.FieldRef<PhysGrabCart, Rigidbody> CartBody =
-        AccessTools.FieldRefAccess<PhysGrabCart, Rigidbody>("rb");
     private static readonly AccessTools.FieldRef<PhysGrabber, Vector3> GrabForce =
         AccessTools.FieldRefAccess<PhysGrabber, Vector3>("currentGrabForce");
     private static readonly AccessTools.FieldRef<PhysGrabber, Vector3> GrabTorque =
@@ -27,84 +21,19 @@ internal sealed class NativeRaidPortalCargo
     private readonly GrabPose grab;
     private readonly List<BodyPose> poses;
     private readonly Motion motion;
+    private readonly float step;
     internal HashSet<Rigidbody> Bodies { get; }
 
     private NativeRaidPortalCargo(PhysGrabCart cart, PhysGrabber grabber, HashSet<Rigidbody> bodies, Motion motion)
     {
         this.cart = cart;
         this.motion = motion;
+        step = Time.fixedDeltaTime;
         Bodies = bodies;
         poses = new List<BodyPose>(bodies.Count);
         foreach (Rigidbody body in bodies)
-            poses.Add(new BodyPose(body, motion));
+            poses.Add(new BodyPose(body, motion, step));
         if (grabber) grab = new GrabPose(grabber, motion);
-    }
-
-    internal static bool TryPrepare(RaidAssembly raid, NativeRaidPortal portal, Rigidbody player, Vector3 previousFeet,
-        PhysGrabber grabber, bool rebase, out NativeRaidPortalCargo transfer, out Vector3 landing)
-    {
-        transfer = null;
-        landing = default;
-        if (!portal.AllowsCart || !grabber.isLocal) return false;
-        var held = HeldObject(grabber);
-        if (!held || held.dead || !held.rb || !held.rb.detectCollisions || held.rb.isKinematic ||
-            !held.TryGetComponent(out PhysGrabCart cart) || CartBody(cart) != held.rb ||
-            !cart.cartGrabPoint || !Basket(cart) || !grabber.physGrabPoint || !grabber.physGrabPointPuller ||
-            !grabber.physGrabPointPlane)
-            return false;
-
-        var bodies = new HashSet<Rigidbody> { held.rb };
-        PortalCargoDoor.CaptureBasket(cart, held.rb, bodies);
-        if (!PortalCargoDoor.HasClosedJoints(bodies)) return false;
-        var hulls = new List<ColliderHull>();
-        Bounds cartHull = default;
-        foreach (Rigidbody body in bodies)
-        {
-            int first = hulls.Count;
-            foreach (Collider collider in body.GetComponentsInChildren<Collider>())
-            {
-                if (!collider.enabled || collider.isTrigger || collider.attachedRigidbody != body) continue;
-                var bounds = InFrame(collider.bounds, portal.Entrance);
-                if (!Fits(bounds, portal)) return false;
-                hulls.Add(new ColliderHull(collider, bounds));
-                if (body != held.rb) continue;
-                if (hulls.Count == first + 1) cartHull = bounds;
-                else cartHull.Encapsulate(bounds);
-            }
-            if (hulls.Count == first) return false;
-        }
-
-        // Keep a grip on a cart that is still on the source side. A cart completely beyond
-        // the sill is no longer rolling on the source floor.
-        if (cartHull.min.z >= 0f) return false;
-
-        Vector3 source = player.position;
-        float minDepth = float.PositiveInfinity;
-        foreach (ColliderHull hull in hulls) minDepth = Mathf.Min(minDepth, hull.Bounds.min.z);
-        float playerDepth = portal.Entrance.InverseTransformPoint(source).z;
-        float minimumAdvance = Mathf.Max(.002f - playerDepth, 0f);
-        float advance = Mathf.Max(0f, ExitClearance - minDepth - minimumAdvance,
-            RaidAssembly.Character.Radius + ExitClearance - playerDepth - minimumAdvance);
-        if (!raid.TryPassPlayer(portal, source, out landing, previousFeet, advance)) return false;
-        float offset = advance + minimumAdvance;
-
-        Transform localAvatar = grabber.playerAvatar ? grabber.playerAvatar.transform : null;
-        foreach (ColliderHull hull in hulls)
-        {
-            Bounds entry = hull.Bounds;
-            Bounds exit = Across(entry, offset);
-            if (!RunwayClear(portal.Entrance, portal.HalfHeight, entry, hull.Collider, bodies, player, localAvatar) ||
-                !RunwayClear(portal.Exit, portal.HalfHeight, exit, hull.Collider, bodies, player, localAvatar))
-                return false;
-        }
-        if (!HasCartSupport(raid, portal, Across(cartHull, offset))) return false;
-
-        // When the stage rotates around the player, the portal turn and world turn
-        // cancel for the load. Capture its original world pose before moving its parent.
-        var motion = rebase ? new Motion(source, source, Quaternion.identity) :
-            new Motion(source, landing, portal.Rotation);
-        transfer = new NativeRaidPortalCargo(cart, grabber, bodies, motion);
-        return true;
     }
 
     internal static bool TryPrepareHand(RaidAssembly raid, NativeRaidPortal portal, Rigidbody player, Vector3 previousFeet,
@@ -112,66 +41,89 @@ internal sealed class NativeRaidPortalCargo
     {
         transfer = null;
         landing = default;
-        var held = HeldObject(grabber);
-        if (!grabber.isLocal || !held || held.dead || !held.rb || held.rb.isKinematic || !held.rb.detectCollisions ||
-            held.GetComponentInChildren<PhysGrabCart>() || held.GetComponent<Joint>() || !grabber.physGrabPoint ||
-            !grabber.physGrabPointPuller || !grabber.physGrabPointPlane ||
-            !raid.TryPassPlayer(portal, player.position, out landing, previousFeet)) return false;
-        var body = held.rb;
-        Vector3 source = player.position;
-        Quaternion turn = portal.TravelRotation;
-        var pose = new Motion(source, landing, turn);
+        if (!grabber || !grabber.isLocal || !PortalGrip.TryHeld(grabber, out var held)) return false;
+        var avatar = grabber.playerAvatar ? grabber.playerAvatar.transform : null;
+        var source = player.position;
+        Motion pose = default;
+        bool FitsCargo(Vector3 candidate) => TryPlanHand(portal, player, avatar, held, source, candidate, out pose);
+        if (!CoopPortalClearance.TryLand(raid, portal, previousFeet, source, out landing, avatar, player,
+            held.rb, acceptHatchLanding: FitsCargo) ||
+            portal.Door && !FitsCargo(landing)) return false;
+
+        var motion = rebase ? new Motion(player.position, player.position, Quaternion.identity) : pose;
+        transfer = CaptureHand(grabber, held, motion);
+        return true;
+    }
+
+    internal static bool TryPlanHand(NativeRaidPortal portal, Rigidbody player, Transform avatar, PhysGrabObject item,
+        Vector3 sourceFeet, Vector3 landing, out Motion motion) =>
+        TryPlanHand(CargoMouth.ForPortal(portal), portal.Door ? portal.Entrance.forward : portal.Entrance.up,
+            portal.EntryFloor.Up, portal.TravelRotation, player, avatar, item, sourceFeet, landing, out motion,
+            portal.Door ? null : CoopPortalClearance.HatchApproach(portal, sourceFeet, landing));
+
+    internal static bool TryPlanHand(CargoMouth aperture, Vector3 forward, Vector3 up, Quaternion turn, Rigidbody player,
+        Transform avatar, PhysGrabObject item, Vector3 sourceFeet, Vector3 landing, out Motion motion,
+        (Vector3 Start, Vector3 Turn)? approach = null)
+    {
+        motion = default;
+        if (!PortalCargoDoor.CanGuide(item, permitsCart: false, requireDynamic: false) ||
+            PortalCargoDoor.IsBasketCargo(item.rb)) return false;
+        var body = item.rb;
+        var pose = new Motion(sourceFeet, landing, turn);
         var hull = new Bounds();
-        var hand = Quaternion.LookRotation(portal.Door ? portal.Entrance.forward : portal.Entrance.up, portal.EntryFloor.Up);
+        var hand = new CargoMouth(sourceFeet, Quaternion.LookRotation(forward, up), 0f, 0f);
         bool first = true;
         foreach (Collider collider in body.GetComponentsInChildren<Collider>())
         {
             if (!collider.enabled || collider.isTrigger || collider.attachedRigidbody != body) continue;
-            Bounds shape = collider.bounds;
-            Bounds mouth = InFrame(shape, portal.Entrance);
-            if (portal.Door ? !Fits(mouth, portal) :
-                Mathf.Abs(mouth.center.x) + mouth.extents.x > portal.HalfWidth - JambClearance ||
-                Mathf.Abs(mouth.center.y) + mouth.extents.y > portal.HalfHeight - JambClearance) return false;
-            Vector3 size = new Vector3(ExtentAlong(shape, hand * Vector3.right),
-                ExtentAlong(shape, hand * Vector3.up), ExtentAlong(shape, hand * Vector3.forward)) * 2f;
-            var near = new Bounds(Quaternion.Inverse(hand) * (shape.center - source), size);
+            Bounds mouth = aperture.Local(collider);
+            if (Mathf.Abs(mouth.center.x) + mouth.extents.x > aperture.HalfWidth - JambClearance ||
+                Mathf.Abs(mouth.center.y) + mouth.extents.y > aperture.HalfHeight - JambClearance) return false;
+            Bounds near = hand.Local(collider);
             if (first) { hull = near; first = false; }
             else hull.Encapsulate(near);
-            var avatar = grabber.playerAvatar ? grabber.playerAvatar.transform : null;
-            foreach (Collider hit in Physics.OverlapBox(pose.Map(shape.center), shape.extents, turn,
-                Physics.AllLayers, QueryTriggerInteraction.Ignore))
+            if (approach is { } stage)
             {
-                if (hit.attachedRigidbody == player || hit.attachedRigidbody == body ||
-                    (avatar && hit.transform.IsChildOf(avatar)) ||
-                    Physics.GetIgnoreLayerCollision(collider.gameObject.layer, hit.gameObject.layer) ||
-                    Physics.GetIgnoreCollision(collider, hit)) continue;
-                return false;
+                var bend = new Motion(sourceFeet, stage.Turn, turn);
+                if (!ClearArrival(collider, bend, player, avatar, stage.Turn - stage.Start) ||
+                    !ClearArrival(collider, pose, player, avatar, landing - stage.Turn)) return false;
             }
+            else if (!ClearArrival(collider, pose, player, avatar)) return false;
         }
         if (first || hull.size.x > .80f || hull.size.y > 1.88f || hull.size.z > .90f) return false;
-        var motion = rebase ? new Motion(source, source, Quaternion.identity) : pose;
-        transfer = new NativeRaidPortalCargo(null, grabber, new HashSet<Rigidbody> { body }, motion);
+        motion = pose;
         return true;
     }
 
-    private static Bounds InFrame(Bounds bounds, Transform frame) =>
-        new CargoMouth(frame.position, frame.rotation, 0f, 0f).Local(bounds);
+    internal static bool ClearHatchCargo(Rigidbody body, Motion motion, Vector3 travel, CargoMouth? aperture = null)
+    {
+        bool found = false;
+        foreach (Collider collider in body.GetComponentsInChildren<Collider>())
+        {
+            if (!collider.enabled || collider.isTrigger || collider.attachedRigidbody != body) continue;
+            found = true;
+            if (aperture is CargoMouth opening)
+            {
+                Bounds local = opening.Local(collider);
+                if (Mathf.Abs(local.center.x) + local.extents.x > opening.HalfWidth - JambClearance ||
+                    Mathf.Abs(local.center.y) + local.extents.y > opening.HalfHeight - JambClearance) return false;
+            }
+            if (!ClearArrival(collider, motion, travel: travel)) return false;
+        }
+        return found;
+    }
 
-    private static float ExtentAlong(Bounds bounds, Vector3 axis) => PortalCargoDoor.Extent(bounds, axis);
+    private static bool ClearArrival(Collider collider, Motion motion, Rigidbody player = null, Transform avatar = null,
+        Vector3? travel = null)
+    {
+        var body = collider.attachedRigidbody;
+        bool Blocks(Collider hit) => !(player && hit.attachedRigidbody == player) && hit.attachedRigidbody != body &&
+            !(avatar && hit.transform.IsChildOf(avatar)) && PortalColliderSweep.Collides(collider, hit);
+        return PortalColliderSweep.Clear(collider, motion, travel ?? Vector3.zero, Blocks);
+    }
 
-    private static bool Fits(Bounds bounds, NativeRaidPortal portal) =>
-        PortalCargoDoor.Fits(bounds, new CargoMouth(Vector3.zero, Quaternion.identity, portal.HalfWidth, portal.HalfHeight));
-
-    private static Bounds Across(Bounds entry, float offset) => PortalCargoDoor.Across(entry, offset);
-
-    private static bool RunwayClear(Transform frame, float halfHeight, Bounds hull, Collider source,
-        HashSet<Rigidbody> transferring, Rigidbody player, Transform localAvatar) =>
-        PortalCargoDoor.RunwayClear(new CargoMouth(frame.position, frame.rotation, 0f, halfHeight),
-            hull, source, transferring, player, localAvatar);
-
-    private static bool HasCartSupport(RaidAssembly raid, NativeRaidPortal portal, Bounds hull) =>
-        PortalCargoDoor.HasSupport(new CargoMouth(portal.Exit.position, portal.Exit.rotation, portal.HalfWidth, portal.HalfHeight),
-            hull, point => raid.HasPortalSupport(portal.ExitFloor, point));
+    internal static NativeRaidPortalCargo CaptureHand(PhysGrabber grabber, PhysGrabObject item, Motion motion) =>
+        new(null, grabber, new HashSet<Rigidbody> { item.rb }, motion);
 
     internal static void ApplyIndependent(PhysGrabCart cart, HashSet<Rigidbody> bodies, Vector3 source,
         Vector3 destination, Quaternion turn)
@@ -179,99 +131,96 @@ internal sealed class NativeRaidPortalCargo
         new NativeRaidPortalCargo(cart, null, bodies, new Motion(source, destination, turn)).Apply();
     }
 
-    internal void Apply(NativeRaidPortal portal)
+    internal static void ApplyAuthoritative(PhysGrabObject[] items, PhysGrabCart cart, Motion motion)
     {
-        Apply();
-        if (cart)
-            Debug.Log($"[Contour4 Procedural] {portal.Id}: cart {CartBody(cart).GetInstanceID()} and " +
-                $"{Bodies.Count - 1} loose cargo bodies crossed with the native hold.");
+        float step = Time.fixedDeltaTime;
+        var poses = new BodyPose[items.Length];
+        for (int i = 0; i < items.Length; i++) poses[i] = new BodyPose(items[i].rb, motion, step);
+        for (int i = 0; i < items.Length; i++) poses[i].Apply(items[i].Teleport);
+        if (cart) NativeRaidGravity.TransformCartHistory(cart, motion.Map, motion.Rotation);
+        Physics.SyncTransforms();
+        foreach (BodyPose pose in poses) pose.ReframeLoad(step);
     }
 
-    private void Apply()
+    internal void Apply()
     {
         foreach (BodyPose pose in poses) pose.Apply();
         if (cart && (motion.Rotation != Quaternion.identity || motion.Source != motion.Destination))
             NativeRaidGravity.TransformCartHistory(cart, motion.Map, motion.Rotation);
         grab.Apply();
         Physics.SyncTransforms();
+        foreach (BodyPose pose in poses) pose.ReframeLoad(step);
     }
 
-    private readonly struct ColliderHull
+    internal readonly struct Motion
     {
-        internal readonly Collider Collider;
-        internal readonly Bounds Bounds;
-
-        internal ColliderHull(Collider collider, Bounds bounds)
-        {
-            Collider = collider;
-            Bounds = bounds;
-        }
-    }
-
-    private readonly struct Motion
-    {
-        internal readonly Vector3 Source, Destination;
-        internal readonly Quaternion Rotation;
+        private readonly PortalMapping mapping;
+        internal Vector3 Source => mapping.Source;
+        internal Vector3 Destination => mapping.Destination;
+        internal Quaternion Rotation => mapping.Rotation;
 
         internal Motion(Vector3 source, Vector3 destination, Quaternion rotation)
         {
-            Source = source;
-            Destination = destination;
-            Rotation = rotation;
+            mapping = new PortalMapping(source, destination, rotation);
         }
 
-        internal Vector3 Map(Vector3 point) => Destination + Rotation * (point - Source);
+        internal Vector3 Map(Vector3 point) => mapping.MapPoint(point);
     }
 
     private readonly struct BodyPose
     {
         private readonly Rigidbody body;
-        private readonly Vector3 position, velocity, spin, forceDelta, torqueDelta;
+        private readonly Vector3 position, velocity, spin;
         private readonly Quaternion rotation;
         private readonly bool asleep;
+        private readonly Motion motion;
+        private readonly PendingBodyLoad load;
 
-        internal BodyPose(Rigidbody body, Motion motion)
+        internal BodyPose(Rigidbody body, Motion motion, float step)
         {
             this.body = body;
+            this.motion = motion;
             Quaternion turn = motion.Rotation;
             position = motion.Map(body.position);
             rotation = turn * body.rotation;
             velocity = turn * body.linearVelocity;
             spin = turn * body.angularVelocity;
-            Vector3 force = body.GetAccumulatedForce();
-            Vector3 torque = body.GetAccumulatedTorque();
-            forceDelta = turn * force - force;
-            torqueDelta = turn * torque - torque;
+            load = new PendingBodyLoad(body, turn, step);
             asleep = body.IsSleeping();
         }
 
-        internal void Apply()
+        internal void Apply(Action<Vector3, Quaternion> teleport = null)
         {
-            body.position = position;
-            body.rotation = rotation;
-            body.transform.SetPositionAndRotation(position, rotation);
+            if (teleport != null) teleport(position, rotation);
+            else
+            {
+                body.position = position;
+                body.rotation = rotation;
+                body.transform.SetPositionAndRotation(position, rotation);
+            }
             body.linearVelocity = velocity;
             body.angularVelocity = spin;
-            if (forceDelta.sqrMagnitude > 0f) body.AddForce(forceDelta);
-            if (torqueDelta.sqrMagnitude > 0f) body.AddTorque(torqueDelta);
             if (asleep) body.Sleep();
+            PortalImpactMotion.Reframe(body, motion);
         }
+
+        internal void ReframeLoad(float step) => load.Reframe(body, motion.Rotation, step);
     }
 
-    private readonly struct GrabPose
+    internal readonly struct GrabPose
     {
         private readonly PhysGrabber grabber;
         private readonly TransformPose point, puller, plane;
         private readonly Vector3 pointCache, pullerCache, beamCache, force, torque;
         private readonly PhysGrabBeam beam;
 
-        internal GrabPose(PhysGrabber grabber, Motion motion)
+        internal GrabPose(PhysGrabber grabber, Motion motion, bool keepGrip = false)
         {
             this.grabber = grabber;
-            point = new TransformPose(grabber.physGrabPoint, motion);
+            point = keepGrip ? default : new TransformPose(grabber.physGrabPoint, motion);
             puller = new TransformPose(grabber.physGrabPointPuller, motion);
             plane = new TransformPose(grabber.physGrabPointPlane, motion);
-            pointCache = motion.Map(grabber.physGrabPointPosition);
+            pointCache = keepGrip ? grabber.physGrabPoint.position : motion.Map(grabber.physGrabPointPosition);
             pullerCache = motion.Map(grabber.physGrabPointPullerPosition);
             beam = grabber.physGrabBeamComponent;
             beamCache = beam ? motion.Map(SmoothPuller(beam)) : default;
@@ -308,6 +257,9 @@ internal sealed class NativeRaidPortalCargo
             rotation = motion.Rotation * transform.rotation;
         }
 
-        internal void Apply() => transform.SetPositionAndRotation(position, rotation);
+        internal void Apply()
+        {
+            if (transform) transform.SetPositionAndRotation(position, rotation);
+        }
     }
 }

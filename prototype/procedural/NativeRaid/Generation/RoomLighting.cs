@@ -68,6 +68,13 @@ namespace Contour4.NativeRaid.Runtime
                 case "freight-dispatch":
                     Row(room, ceiling, .10f, 1.20f, 2.8f, 8.2f);
                     break;
+                case FreightServiceRoom.Sorting:
+                    Row(room, ceiling, -2.15f, .90f, 3.8f, 11.2f);
+                    Row(room, ceiling, 2.15f, .90f, 3.8f, 11.2f);
+                    break;
+                case FreightServiceRoom.Loading:
+                    Row(room, ceiling, 2.15f, 1.20f, 3f, 9.8f);
+                    break;
                 case "instrument-service":
                     Row(room, ceiling, .15f, 1.14f, 2.35f, 6.9f);
                     break;
@@ -118,8 +125,9 @@ namespace Contour4.NativeRaid.Runtime
                     Row(room, ceiling, 0f, .68f, 2.5f, 7.5f, 12.5f);
                     break;
                 case "elbow-corridor":
-                    AddCeiling(room, 2.5f, ceiling, 0f, .69f, 6.4f);
-                    AddCeiling(room, 6f, ceiling, 2.7f, .69f, 6.4f, alongZ: true);
+                    AddCeiling(room, 1.4f, ceiling, 0f, .69f, 6.4f);
+                    var turn = module.Routes.Single().Knots;
+                    AddCeiling(room, turn[turn.Length / 2], 0f, ceiling, 0f, .69f, 6.4f, across: false);
                     AddCeiling(room, 6f, ceiling, 7.15f, .69f, 6.4f, alongZ: true);
                     break;
                 case "junction-corridor":
@@ -133,6 +141,14 @@ namespace Contour4.NativeRaid.Runtime
                         .94f, 8.6f);
                     AddWall(room, GrayBuilder.Level, 12.9f, 4.6f, -RaidExtraction.Width / 2 + GrayBuilder.Skirt,
                         .94f, 8.6f);
+                    break;
+                case RaidQuotaRotaryRoom.Id:
+                    foreach (var (position, intensity, range, reserve) in RaidQuotaEntryVault.Downlights)
+                    {
+                        Transform emitter = Child(room, "Quota vault downlight");
+                        emitter.SetLocalPositionAndRotation(Vector(position), Quaternion.Euler(90f, 0, 0));
+                        SetPractical(emitter, intensity, range, reserve, LightShadows.None, 122f, 48f);
+                    }
                     break;
                 case RaidExtraction.StraightBridgeId:
                 case RaidExtraction.BentBridgeId:
@@ -303,8 +319,8 @@ namespace Contour4.NativeRaid.Runtime
             Vector3 up = Vector(frame.Up);
             Vector3 outward = side * Vector(frame.Right);
             Vector3 mount = Vector(frame.Point(0f, .58f, side * GrayBuilder.Wide / 2));
-            // Aim the wall wash across to the center of the deck.
-            AddWall(room, mount, outward, up, -outward - up * .26f, 1.02f, 6.2f, reserve: true);
+            // Keep the deck wash. The individual rail segments carry the visible lenses.
+            AddWall(room, mount, outward, up, -outward - up * .26f, 1.02f, 6.2f, reserve: true, renderFixture: false);
         }
 
         private void CornerRooms(Transform room, GrayModule module)
@@ -437,10 +453,10 @@ namespace Contour4.NativeRaid.Runtime
         }
 
         private void AddWall(Transform room, Vector3 mount, Vector3 outward, Vector3 up, Vector3 direction,
-            float intensity, float range, bool reserve = false)
+            float intensity, float range, bool reserve = false, bool renderFixture = true)
         {
             Quaternion rotation = Quaternion.LookRotation(up, outward);
-            Transform fixture = AddFixture(room, WallFixtures, mount, rotation, reserve);
+            Transform fixture = AddFixture(room, WallFixtures, mount, rotation, reserve, renderFixture);
             Transform emitter = Child(fixture, "Wall wash");
             emitter.localPosition = Vector3.down * .025f;
             emitter.localRotation = Quaternion.Inverse(rotation) * Quaternion.LookRotation(direction, up);
@@ -466,14 +482,18 @@ namespace Contour4.NativeRaid.Runtime
             SetPractical(emitter, intensity, range, reserve, LightShadows.Soft, 124f, 44f);
         }
 
-        private Transform AddFixture(Transform room, string bank, Vector3 mount, Quaternion rotation, bool reserve)
+        private Transform AddFixture(Transform room, string bank, Vector3 mount, Quaternion rotation, bool reserve,
+            bool renderFixture = true)
         {
             Transform group = room.Find(bank);
             if (!group) group = Child(room, bank);
             Transform fixture = Child(group, $"Fixture {group.childCount + 1}");
             fixture.SetLocalPositionAndRotation(mount + rotation * (Vector3.down * .045f), rotation);
-            AddLens(fixture, reserve);
-            AddHousing(fixture);
+            if (renderFixture)
+            {
+                AddLens(fixture, reserve);
+                AddHousing(fixture);
+            }
             return fixture;
         }
 
@@ -506,7 +526,11 @@ namespace Contour4.NativeRaid.Runtime
                 housing.RecalculateNormals();
                 housing.RecalculateBounds();
                 meshes.Add(housing);
-                housingMaterial = new Material(shader) { color = new Color(.145f, .16f, .17f) };
+                housingMaterial = new Material(shader)
+                {
+                    name = "Contour-4 luminaire enamel",
+                    color = new Color(.23f, .31f, .34f)
+                };
                 housingMaterial.SetFloat("_Glossiness", .24f);
                 materials.Add(housingMaterial);
             }
@@ -522,7 +546,9 @@ namespace Contour4.NativeRaid.Runtime
         {
             if (!lens)
             {
-                Shader shader = Shader.Find("Unlit/Color");
+                // The 0.5.4 Player strips Unlit/Color. The side panels already use
+                // Standard emission, so both types retain a diffuser in Player builds.
+                Shader shader = Shader.Find("Standard");
                 if (!shader) return;
                 lens = new Mesh { name = "Ceiling luminaire lens" };
                 lens.vertices = new[]
@@ -533,17 +559,24 @@ namespace Contour4.NativeRaid.Runtime
                 lens.triangles = new[] { 0, 1, 2, 0, 2, 3 };
                 lens.RecalculateBounds();
                 meshes.Add(lens);
-                workLens = new Material(shader) { color = new Color(.78f, .85f, .87f) };
-                reserveLens = new Material(shader) { color = new Color(.72f, .56f, .38f) };
-                guideLens = new Material(shader) { color = new Color(.53f, .76f, .66f) };
-                materials.Add(workLens);
-                materials.Add(reserveLens);
-                materials.Add(guideLens);
+                workLens = Diffuser(shader, "cold", new Color(.69f, .86f, .87f), .52f);
+                reserveLens = Diffuser(shader, "warm", new Color(.93f, .71f, .43f), .50f);
+                guideLens = Diffuser(shader, "guide", new Color(.53f, .76f, .66f), .52f);
             }
             fixture.gameObject.AddComponent<MeshFilter>().sharedMesh = lens;
             var renderer = fixture.gameObject.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = guide ? guideLens : reserve ? reserveLens : workLens;
             renderer.shadowCastingMode = ShadowCastingMode.Off;
+        }
+
+        private Material Diffuser(Shader shader, string profile, Color color, float emission)
+        {
+            var material = new Material(shader) { name = "Contour-4 " + profile + " opal diffuser", color = color };
+            material.SetFloat("_Glossiness", .18f);
+            material.EnableKeyword("_EMISSION");
+            material.SetColor("_EmissionColor", color * emission);
+            materials.Add(material);
+            return material;
         }
 
         private static Transform Child(Transform parent, string name)

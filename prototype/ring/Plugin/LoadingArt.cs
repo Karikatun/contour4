@@ -46,7 +46,8 @@ internal sealed class LoadingArt : IDisposable
 
     internal void Bind(Level level)
     {
-        if (level.name != Contour4.LevelName && level.name != NativeRaidFeature.LevelName)
+        if (level.name != Contour4.LevelName && level.name != NativeRaidFeature.LevelName &&
+            level.name != NativeRaidFeature.CoopLevelName)
             throw new InvalidOperationException("Loading art belongs to a Contour-4 level: " + level.name);
 
         level.LoadingGraphic01 = Reference(Building);

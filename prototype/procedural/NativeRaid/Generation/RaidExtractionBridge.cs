@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using Contour4.NativeRaid.Runtime;
 using static Contour4.Procedural.Catalog.GrayBuilder;
 
 namespace Contour4.Procedural.Catalog
@@ -52,7 +53,8 @@ namespace Contour4.Procedural.Catalog
 
             var ramp = route[route.Count - 1];
             chamber.Module.Landmarks.Add(machineId, ramp.Position + 4.6f * ramp.Forward);
-            chamber.Route("hand-loading-ramp", entry.Id, machineId, Cargo.Hand, route.ToArray());
+            chamber.Module.Routes.Add(new HaulRoute("bridge-loading-ramp", entry.Id, machineId, Cargo.Cart,
+                route.ToArray(), condition: RaidExtraction.BalanceOnBridge));
             return chamber.Module;
         }
 

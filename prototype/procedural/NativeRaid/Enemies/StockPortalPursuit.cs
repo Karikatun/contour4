@@ -1,4 +1,5 @@
 using System;
+using Contour4.NativeRaid.Runtime;
 using Contour4.Procedural.Navigation;
 using UnityEngine;
 using UnityEngine.AI;
@@ -24,6 +25,9 @@ namespace Contour4.NativeRaid.Enemies
 
         internal static bool WorldGravity(Vector3 gravity) =>
             gravity.y < 0f && Mathf.Abs(gravity.x) < .001f && Mathf.Abs(gravity.z) < .001f;
+
+        internal static bool FitsOpening(NativeRaidPortal door) =>
+            door.HalfWidth >= Radius + RaidGeometry.Skin && door.HalfHeight * 2f >= Height + RaidGeometry.Skin;
 
         internal static bool SeesPortal(Navigation navigation, RaidFloor from, Vector3 eye,
             RaidTarget target, Vector3 apparentPoint, Rigidbody observerBody = null)

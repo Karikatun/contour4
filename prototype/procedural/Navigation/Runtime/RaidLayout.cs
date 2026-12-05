@@ -13,6 +13,7 @@ namespace Contour4.Procedural.Navigation
         private readonly Pose placed;
         private readonly Transform live;
         public Pose Frame => live ? new Pose(live.position, live.rotation) : placed;
+        internal Transform LiveFrame => live;
         public Bounds LocalBakeBounds { get; }
         internal Collider[] Geometry { get; }
         internal HashSet<Collider> Support { get; }
@@ -122,6 +123,7 @@ namespace Contour4.Procedural.Navigation
     {
         public RaidFloor From { get; }
         public RaidFloor To { get; }
+        internal Collider SeamSupport { get; }
         private readonly Vector3 localApproach;
         private readonly Vector3 localLanding;
         public Vector3 Approach => From.World(localApproach);
@@ -133,7 +135,8 @@ namespace Contour4.Procedural.Navigation
         {
         }
 
-        internal RaidWalkPassage(RaidFloor from, RaidFloor to, Vector3 approach, Vector3 landing, float maximumLength)
+        internal RaidWalkPassage(RaidFloor from, RaidFloor to, Vector3 approach, Vector3 landing, float maximumLength,
+            Collider seamSupport = null)
         {
             float length = Vector3.Distance(approach, landing);
             if (from == null || to == null || ReferenceEquals(from, to) ||
@@ -142,6 +145,7 @@ namespace Contour4.Procedural.Navigation
                 throw new ArgumentException("Physical walking passages need adjoining floors in the same gravity frame.");
             From = from;
             To = to;
+            SeamSupport = seamSupport;
             localApproach = From.Local(approach);
             localLanding = To.Local(landing);
         }
@@ -285,7 +289,7 @@ namespace Contour4.Procedural.Navigation
             Mathf.Abs(Quaternion.Dot(pose.rotation, pose.rotation) - 1) < .001f;
 
         internal static bool Supports(PhysicsScene scene, RaycastHit nearest, Vector3 origin, Vector3 up, float normalLimit,
-            int mask, HashSet<Collider> floor, HashSet<Collider> neighbor, RaycastHit[] contacts)
+            int mask, HashSet<Collider> floor, HashSet<Collider> neighbor, RaycastHit[] contacts, Collider seamSupport = null)
         {
             if (Vector3.Dot(nearest.normal, up) < normalLimit) return false;
             if (Matches(nearest.collider)) return true;
@@ -304,7 +308,8 @@ namespace Contour4.Procedural.Navigation
             }
             return false;
 
-            bool Matches(Collider collider) => floor.Contains(collider) || (neighbor != null && neighbor.Contains(collider));
+            bool Matches(Collider collider) => floor.Contains(collider) || (neighbor != null && neighbor.Contains(collider)) ||
+                (seamSupport && collider == seamSupport);
         }
     }
 }

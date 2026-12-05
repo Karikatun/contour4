@@ -75,33 +75,29 @@ internal sealed class CartSeams
             supportAxes[body] = up;
     }
 
-    internal void PhysicsStep(Transform frame, Func<Rigidbody, bool> canCross,
-        Func<Rigidbody, PortalEnd, bool> crossedWhileLoose, Action<Rigidbody, Crossing> onMoved)
+    internal void PhysicsStep(Transform frame, Func<Rigidbody, bool> canCross, Action<Rigidbody, Crossing> onMoved)
     {
         claimed.Clear();
         foreach (var cart in carts.Values)
         {
-            if (!canCross(cart.Body) || !PortalCargoDoor.IsValidCart(cart.Component, cart.Body))
+            var body = cart.Body;
+            bool mayTraverse = canCross(body);
+            // Stock's cached grab flags can outlive the player's release. Keep
+            // an existing cart and load on their support while transport is ineligible.
+            if (!PortalCargoDoor.IsValidCart(cart.Component, body) ||
+                !mayTraverse && (!cart.Crossing.HasValue || !PortalCargoDoor.TryActor(body, out _)))
             {
                 cart.ClearHistory();
                 continue;
             }
 
-            var body = cart.Body;
             Vector3 finish = body.worldCenterOfMass;
             Vector3? previous = cart.LastCenter;
             cart.LastCenter = frame.InverseTransformPoint(finish);
             if (previous is Vector3 sample && PortalCargoDoor.Continuous(frame, sample, finish, out var start))
             {
-                Crossing? first = null;
-                float fraction = float.PositiveInfinity;
-                foreach (var door in doors)
-                {
-                    if (!door.Entry.CargoMouth.CrossingFraction(start, finish, out float t) || t >= fraction) continue;
-                    first = door;
-                    fraction = t;
-                }
-                if (first is Crossing crossed)
+                if (PortalCargoDoor.TryFirstCrossing(doors, start, finish, static door => door.Entry.CargoMouth,
+                    out Crossing crossed, out _, mayTraverse ? null : door => cart.Crossing?.Entry == door.Entry))
                 {
                     cart.Crossing = crossed;
                     cart.PassedSill = true;
@@ -111,6 +107,7 @@ internal sealed class CartSeams
                 cart.Cancel();
             if (cart.Crossing is not Crossing crossing)
             {
+                if (!mayTraverse) continue;
                 foreach (var door in doors)
                 {
                     Vector3 center = body.worldCenterOfMass;
@@ -138,10 +135,12 @@ internal sealed class CartSeams
                 cart.PassedSill = false;
 
             cart.CaptureCargo();
-            cart.Cargo.RemoveWhere(item => claimed.ContainsKey(item) || crossedWhileLoose(item, crossing.Entry));
+            bool unavailable = false;
             claimed[body] = crossing.Entry;
             foreach (var cargo in cart.Cargo)
-                claimed[cargo] = crossing.Entry;
+                if (!claimed.TryAdd(cargo, crossing.Entry)) unavailable = true;
+
+            if (!mayTraverse || unavailable) continue;
 
             Bounds hull = cart.HullBounds();
             float rear = BackOf(hull, crossing.Entry);
@@ -258,7 +257,8 @@ internal sealed class CartSeams
         }
 
         private static bool TrySupportAxis(Rigidbody body, out Vector3 up) =>
-            NativeRaidGravity.TryGetCartSupport(body, out up) || supportAxes.TryGetValue(body, out up);
+            NativeRaidGravity.TryGetCartSupport(body, out up) || CoopActorGravity.TryGetCartUp(body, out up) ||
+            supportAxes.TryGetValue(body, out up);
     }
 
     private sealed class Cart

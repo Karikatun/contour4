@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Contour4.NativeRaid;
 using Contour4.NativeRaid.Runtime;
+using Contour4.Procedural.Navigation;
 using UnityEngine;
 
 namespace SpaceJourney;
@@ -20,8 +21,8 @@ internal static class ProceduralPortalPresentation
         {
             float width = portal.HalfWidth * 2f;
             float height = portal.HalfHeight * 2f;
-            crossings.Add((Aperture(portal.Entrance, portal.EntryFloor.Up, width, height),
-                Aperture(portal.Exit, portal.ExitFloor.Up, width, height)));
+            crossings.Add((Aperture(portal.Entrance, portal.EntryFloor, width, height, portal.DoorInset),
+                Aperture(portal.Exit, portal.ExitFloor, width, height, portal.DoorInset)));
         }
 
         var views = host.gameObject.AddComponent<PortalViews>();
@@ -29,15 +30,21 @@ internal static class ProceduralPortalPresentation
         views.Initialize(crossings, module ? module.CameraSide : null);
         if (module)
         {
-            views.BindCargoPresentation(portals);
+            bool coop = GameManager.Multiplayer();
+            if (coop)
+            {
+                views.BindPlayerPresentation(portals);
+                views.BindCameraClamp(module.CameraClamp);
+            }
+            views.BindCargoPresentation(portals, coop);
             Grab?.Hold.Clear();
-            Grab = new GrabContext(module, views, portals);
+            Grab = new GrabContext(module, views, portals, coop);
         }
         return views;
     }
 
-    private static PortalViews.Aperture Aperture(Transform frame, Vector3 floorUp, float width, float height) =>
-        new(frame, frame.parent, width, height, Mathf.Abs(Vector3.Dot(frame.forward, floorUp)) > .999f);
+    private static PortalViews.Aperture Aperture(Transform frame, RaidFloor floor, float width, float height, float doorInset) =>
+        new(frame, floor.RoomId, width, height, Mathf.Abs(Vector3.Dot(frame.forward, floor.Up)) > .999f, doorInset);
 
     internal sealed class GrabContext
     {
@@ -46,25 +53,22 @@ internal static class ProceduralPortalPresentation
         internal IReadOnlyList<NativeRaidPortal> Portals { get; }
         internal IReadOnlyList<NativeRaidPortal> Doors { get; }
         internal PortalGrab.MappedHold Hold { get; } = new();
+        internal bool Coop { get; }
 
-        internal GrabContext(NativeRaidModule module, PortalViews views, IReadOnlyList<NativeRaidPortal> portals)
+        internal GrabContext(NativeRaidModule module, PortalViews views, IReadOnlyList<NativeRaidPortal> portals, bool coop)
         {
             Module = module;
             Views = views;
             Portals = portals;
-            Doors = portals.Where(door => door.Door && portals.Any(reverse => reverse.Door &&
-                reverse.Entrance == door.Exit && reverse.Exit == door.Entrance)).ToArray();
-            module.MappedHandFor = MappedHandFor;
-            module.StepHeldHand = new PortalHeldCargo(Doors, Hold).Step;
-            module.ClearMappedHand = Hold.Clear;
+            Coop = coop;
+            Doors = portals.Where(door => door.Door && (!coop || CoopMotion.AllowsPortal(door)) &&
+                portals.Any(reverse => reverse.Door && door.Reverses(reverse))).ToArray();
+            if (!coop)
+            {
+                module.MappedHold = Hold;
+                module.StepHeldHand = new PortalHeldCargo(Doors, Hold).Step;
+            }
             module.UnbindMappedHand = Unbind;
-        }
-
-        private (bool CanCross, Rigidbody Body)? MappedHandFor(PhysGrabber grabber, NativeRaidPortal portal)
-        {
-            if (!Hold.IsHeldBy(grabber) || Hold.Door?.Raid is not NativeRaidPortal heldDoor)
-                return null;
-            return (!Hold.Expired && heldDoor == portal, Hold.Held.rb);
         }
 
         private void Unbind()

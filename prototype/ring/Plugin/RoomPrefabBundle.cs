@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Contour4.NativeRaid.Runtime;
 using Contour4.Procedural.Catalog;
@@ -11,28 +12,24 @@ namespace SpaceJourney
     {
         internal const string BundleName = "contour4-rooms.bundle";
         internal const string PreparedBundleName = "contour4-prepared-modules.bundle";
-        internal const string TrenchBundleName = "contour4-maintenance-trench.bundle";
         internal RaidRoomPrefabs Prefabs { get; }
         private readonly AssetBundle bundle;
         private readonly AssetBundle preparedBundle;
-        private readonly AssetBundle trenchBundle;
+        private readonly L03RoomPack portalLab;
 
-        private RoomPrefabBundle(AssetBundle bundle, AssetBundle preparedBundle, AssetBundle trenchBundle, RaidRoomPrefabs prefabs)
+        private RoomPrefabBundle(AssetBundle bundle, AssetBundle preparedBundle, L03RoomPack portalLab, RaidRoomPrefabs prefabs)
         {
             this.bundle = bundle;
             this.preparedBundle = preparedBundle;
-            this.trenchBundle = trenchBundle;
+            this.portalLab = portalLab;
             Prefabs = prefabs;
         }
 
-        internal static RoomPrefabBundle Load(string path, string preparedPath = null, bool requireWear = false,
-            string trenchPath = null)
+        internal static RoomPrefabBundle Load(string path, string preparedPath = null, bool requireWear = false)
         {
-            if (trenchPath != null && preparedPath == null)
-                throw new ArgumentException("The maintenance trench bundle requires the prepared modules bundle.", nameof(preparedPath));
             AssetBundle bundle = Open(path);
             AssetBundle preparedBundle = null;
-            AssetBundle trenchBundle = null;
+            L03RoomPack portalLab = null;
             try
             {
                 GameObject receiving = Require<GameObject>(bundle, RaidRoomPrefabs.ReceivingAsset);
@@ -41,29 +38,35 @@ namespace SpaceJourney
                 if (preparedPath != null)
                 {
                     preparedBundle = Open(preparedPath);
-                    if (trenchPath != null) trenchBundle = Open(trenchPath);
                     var expected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var actual = new HashSet<string>(preparedBundle.GetAllAssetNames(), StringComparer.OrdinalIgnoreCase);
                     prepared = new Dictionary<string, RaidRoomPrefabs.PreparedModule>(StringComparer.Ordinal);
                     foreach (var module in ModuleCatalog.Rooms())
                     {
                         string asset = RaidRoomPrefabs.PreparedAsset(module.Id);
                         string prefab = asset + ".prefab", catalog = asset + "-catalog.json", loot = asset + "-loot.json";
+                        if (module.Id == PortalPrototypeLab.Id && !actual.Contains(prefab) &&
+                            !actual.Contains(catalog) && !actual.Contains(loot))
+                        {
+                            string companion = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(preparedPath)), L03RoomPack.FileName);
+                            portalLab = L03RoomPack.TryLoad(companion, module, Debug.LogError);
+                            if (portalLab != null) prepared.Add(module.Id, portalLab.Module);
+                            continue;
+                        }
                         expected.Add(prefab);
                         expected.Add(catalog);
                         expected.Add(loot);
-                        var source = preparedBundle;
-                        if (module.Id == MaintenanceTrench.Id && trenchBundle)
+                        var source = Require<GameObject>(preparedBundle, prefab);
+                        var contract = Require<TextAsset>(preparedBundle, catalog);
+                        var descriptions = Require<TextAsset>(preparedBundle, loot);
+                        if (module.Id == PortalPrototypeLab.Id)
                         {
-                            var trenchAssets = new HashSet<string>(trenchBundle.GetAllAssetNames(), StringComparer.OrdinalIgnoreCase);
-                            if (!trenchAssets.SetEquals(new[] { prefab, catalog, loot }))
-                                throw new InvalidOperationException("The maintenance trench bundle must contain exactly the trench prefab and its two sidecars.");
-                            source = trenchBundle;
+                            L03RoomPack.ValidateMetadata(contract.text, descriptions.text);
+                            L03RoomPack.ValidateChamberLight(source);
                         }
-                        prepared.Add(module.Id, new RaidRoomPrefabs.PreparedModule(module,
-                            Require<GameObject>(source, prefab), Require<TextAsset>(source, catalog),
-                            Require<TextAsset>(source, loot)));
+                        prepared.Add(module.Id, new RaidRoomPrefabs.PreparedModule(module, source, contract, descriptions));
                     }
-                    if (!expected.SetEquals(preparedBundle.GetAllAssetNames()))
+                    if (!expected.SetEquals(actual))
                         throw new InvalidOperationException("The prepared bundle entry list differs from the module catalog.");
                 }
                 var prefabs = new RaidRoomPrefabs(receiving, receivingWithoutResearch, prepared);
@@ -73,13 +76,13 @@ namespace SpaceJourney
                         Require<Texture2D>(bundle, RoomSurfaceWear.PlasterPath), Require<Texture2D>(bundle, RoomSurfaceWear.EnamelPath));
                 else if (requireWear)
                     throw new InvalidOperationException($"{bundle.name} is missing {RoomSurfaceWear.ShaderPath}.");
-                return new RoomPrefabBundle(bundle, preparedBundle, trenchBundle, prefabs);
+                return new RoomPrefabBundle(bundle, preparedBundle, portalLab, prefabs);
             }
             catch
             {
+                portalLab?.Abort();
                 bundle.Unload(true);
                 if (preparedBundle) preparedBundle.Unload(true);
-                if (trenchBundle) trenchBundle.Unload(true);
                 throw;
             }
         }
@@ -99,7 +102,7 @@ namespace SpaceJourney
         public void Dispose()
         {
             RoomSurfaceWear.Configure(null, null, null, null);
-            if (trenchBundle) trenchBundle.Unload(false);
+            portalLab?.Dispose();
             if (preparedBundle) preparedBundle.Unload(false);
             if (bundle) bundle.Unload(false);
         }

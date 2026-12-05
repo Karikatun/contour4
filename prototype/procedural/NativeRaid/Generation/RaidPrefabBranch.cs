@@ -19,10 +19,12 @@ namespace Contour4.NativeRaid.Runtime
         internal int PortalPairCount { get; }
         internal RaidPlanarLayout.BranchOutline Outline { get; }
         internal Func<Transform, Collider, (RaidFloor Entrance, RaidFloor[] Floors, RaidDeckPassage[] Decks, RaidPortal[] Portals)> Navigation { get; }
+        internal Func<Transform, RaidFloor[], NativeRaidPortal[]> NetworkPortals { get; }
 
         internal RaidPrefabBranch(string id, Bounds reservation, Pose entrance, Vector2 opening, int portalPairCount,
             Action<Transform> mount, RaidPlanarLayout.BranchOutline outline = null,
-            Func<Transform, Collider, (RaidFloor Entrance, RaidFloor[] Floors, RaidDeckPassage[] Decks, RaidPortal[] Portals)> navigation = null)
+            Func<Transform, Collider, (RaidFloor Entrance, RaidFloor[] Floors, RaidDeckPassage[] Decks, RaidPortal[] Portals)> navigation = null,
+            Func<Transform, RaidFloor[], NativeRaidPortal[]> networkPortals = null)
         {
             if (portalPairCount < 0) throw new ArgumentOutOfRangeException(nameof(portalPairCount));
             var gray = new GrayBuilder(id, reservation.size.x, reservation.size.z);
@@ -30,6 +32,7 @@ namespace Contour4.NativeRaid.Runtime
             PortalPairCount = portalPairCount;
             Outline = outline;
             Navigation = navigation;
+            NetworkPortals = networkPortals;
             Vector3 outward = entrance.rotation * Vector3.forward;
             Vector3 up = entrance.rotation * Vector3.up;
             // Some authored frame trim protrudes past the sill. Reserve it and fill the gap with a short collar.

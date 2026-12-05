@@ -1,0 +1,21 @@
+material,albedo,normal,emission,tint,mode
+Clear safety glass,,,,#DDEAF02C,fade
+L03_Blueprint_Sheet,Textures/L03_Blueprint.png,,,,opaque
+L03_Case_InventoryTag,Textures/L03_CaseTag.png,,,,opaque
+L03_Drawing_Board,Textures/L03_DrawingBoard.png,,,,opaque
+L03_Floor_Grate,Textures/L03_Grate.png,,,,metal
+L03_Floor_PlatedConcrete,Textures/L03_Floor_Albedo.png,Textures/L03_Floor_Normal.png,,,opaque
+L03_Floor_SafetyLine,Textures/L03_FloorSafetyPaint.png,,,,opaque
+L03_Frame_Steel,Textures/L03_Steel_Albedo.png,Textures/L03_Steel_Normal.png,,,metal
+L03_Hazard_Chevrons,Textures/L03_HazardChevrons.png,,,,metal
+L03_Locker_Enamel,Textures/L03_Locker_Albedo.png,Textures/L03_Locker_Normal.png,,,opaque
+L03_Maintenance_Note,Textures/L03_MaintenanceNote.png,,,,opaque
+L03_Paint_Graphite,Textures/L03_Graphite_Albedo.png,Textures/L03_Graphite_Normal.png,,,opaque
+L03_V109PlaqueGraphic,Textures/L03_V109Plaque.png,,,,metal
+L03_Wall_Cladding,Textures/L03_Wall_Albedo.png,Textures/L03_Wall_Normal.png,,,opaque
+L03_Wall_Identification,Textures/L03_LabIdentification.png,,,,metal
+L03_Worktop_Phenolic,Textures/L03_Worktop_Albedo.png,Textures/L03_Worktop_Normal.png,,,opaque
+Panel graphics,Textures/L03_Station_Atlas.png,,,,opaque
+Screen graphics,Textures/L03_Station_Atlas.png,,Textures/L03_Station_Atlas.png,,opaque
+projector-Projector_Atlas,Textures/portal-gun-atlas.png,,,,opaque
+projector-Violet_Core,Textures/portal-gun-atlas.png,,Textures/portal-gun-atlas.png,,opaque

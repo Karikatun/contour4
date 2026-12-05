@@ -9,7 +9,7 @@ using ModulePose = Contour4.Procedural.ModulePose;
 
 namespace SpaceJourney
 {
-    internal sealed class RaidMapPlan
+    internal sealed partial class RaidMapPlan
     {
         private const int Width = 640;
         private const int Height = 320;
@@ -29,7 +29,7 @@ namespace SpaceJourney
             internal readonly CatalogFloor Floor;
             internal readonly Pose Room;
             internal RaidPlan.Room Owner;
-            internal readonly Vector2[] Local;
+            internal Vector2[] Local { get; set; }
             internal Vector2[] Outline;
             internal Vector2 Position;
             internal float Angle;
@@ -37,12 +37,16 @@ namespace SpaceJourney
             internal bool Revealed;
             internal readonly Rect[] Slabs;
             internal readonly Vector2[][] SurfaceRoutes;
-            internal int Story => Mathf.Max(0, Mathf.RoundToInt(Floor.Pose.Position.Y / 4f));
+            internal int Story => StoryOffset + (rolledQuota ? 0 : Mathf.Max(0, Mathf.RoundToInt(Floor.Pose.Position.Y / 4f)));
+            internal int StoryOffset;
             private readonly ModulePose[] course;
             private readonly float[] distances;
             private readonly float length;
             private readonly int sphereMask;
             private readonly bool mobius;
+            private readonly bool rolledQuota;
+            private readonly bool rolled;
+            private readonly bool skewedApron;
 
             internal FloorView(CatalogFloor floor, Pose room, IReadOnlyList<HaulRoute> routes,
                 IReadOnlyList<Block> blocks = null, string moduleId = null)
@@ -51,10 +55,13 @@ namespace SpaceJourney
                 Room = room;
                 sphereMask = floor.Id == "ground" ? SphericalChamber.GetMask(moduleId) : 0;
                 mobius = moduleId == MobiusHall.Id;
-                Local = sphereMask != 0 ? SphereOutline((sphereMask & SphericalChamber.EastMask) != 0) :
+                rolledQuota = RaidQuotaBridgeRoom.IsVariant(moduleId);
+                rolled = rolledQuota && floor.Id == RaidQuotaBridgeRoom.Ground;
+                skewedApron = rolled && moduleId == RaidQuotaBridgeRoom.DirectId;
+                Local = sphereMask != 0 ? RaidPlanarLayout.SphereOutline((sphereMask & SphericalChamber.EastMask) != 0) :
                     floor.MapContour.Select(Point).ToArray();
                 length = Local.Max(p => p.x);
-                course = Course(routes, floor, length);
+                course = rolled ? RaidQuotaBridgeRoom.Sections(skewedApron) : Course(routes, floor, length);
                 SurfaceRoutes = (sphereMask & (SphericalChamber.UpperMask | SphericalChamber.LowerMask)) switch
                 {
                     SphericalChamber.UpperMask => new[] { SphereRoute(1) },
@@ -62,7 +69,12 @@ namespace SpaceJourney
                     SphericalChamber.UpperMask | SphericalChamber.LowerMask => new[] { SphereRoute(1), SphereRoute(-1) },
                     _ => Array.Empty<Vector2[]>(),
                 };
-                Slabs = course == null && blocks != null ? blocks.Where(block => block.Role == BlockRole.Floor)
+                Slabs = rolled ? new[]
+                {
+                    new Rect(0, -3f, RaidQuotaBridgeRoom.ApronLength, 6f),
+                    new Rect(RaidQuotaBridgeRoom.ApronLength, -RaidQuotaBridgeRoom.HalfWidth,
+                        length - RaidQuotaBridgeRoom.ApronLength, RaidQuotaBridgeRoom.HalfWidth * 2f),
+                } : course == null && blocks != null ? blocks.Where(block => block.Role == BlockRole.Floor)
                     .Where(block => Mathf.Abs(block.Vertices.Max(vertex => Vector3.Dot(
                         V(vertex - floor.Pose.Position), V(floor.Pose.Up)))) < .005f)
                     .Select(block => Enclose(block.Vertices.Select(vertex => ProjectLocal(V(vertex), out _))))
@@ -79,8 +91,36 @@ namespace SpaceJourney
                 return ProjectLocal(Quaternion.Inverse(Room.rotation) * (world - Room.position), out height);
             }
 
+            internal Vector3 MapSurfacePoint(Vector2 point)
+            {
+                if (CurvedDeck) return CurveFrame(point).position;
+                Vector3 local = V(Floor.Pose.Position + Floor.Pose.Forward * point.x + Floor.Pose.Right * point.y);
+                if (rolled && point.x >= length - .02f)
+                    local = V(course[course.Length - 1].Position + course[course.Length - 1].Right * point.y);
+                return Room.position + Room.rotation * local;
+            }
+
+            // These prepared decks use a swept haul route in place of a flat NavMesh surface.
+            internal bool CurvedDeck => course != null && !rolled;
+
+            internal Pose CurveFrame(Vector2 point)
+            {
+                float distance = point.x * distances[distances.Length - 1] / length;
+                int i = Array.BinarySearch(distances, distance);
+                i = Mathf.Clamp(i < 0 ? ~i : i, 1, course.Length - 1);
+                float t = Mathf.InverseLerp(distances[i - 1], distances[i], distance);
+                var a = course[i - 1];
+                var b = course[i];
+                Vector3 forward = Vector3.Lerp(V(a.Forward), V(b.Forward), t).normalized;
+                Vector3 up = Vector3.Lerp(V(a.Up), V(b.Up), t).normalized;
+                Vector3 local = Vector3.Lerp(V(a.Position), V(b.Position), t) +
+                    Vector3.Cross(forward, up).normalized * point.y;
+                return new Pose(Room.position + Room.rotation * local, Room.rotation * Quaternion.LookRotation(forward, up));
+            }
+
             internal Vector2 ProjectLocal(Vector3 local, out float height)
             {
+                if (rolled) return ProjectRolled(local, out height);
                 if (course == null)
                 {
                     Vector3 delta = local - V(Floor.Pose.Position);
@@ -107,6 +147,60 @@ namespace SpaceJourney
                     // Clamped centres must not claim players beyond either end cap.
                     if ((i == 1 && t == 0f) || (i == course.Length - 1 && t == 1f))
                         point.x += Vector3.Dot(delta, path.normalized);
+                }
+                return point;
+            }
+
+            private Vector2 ProjectRolled(Vector3 local, out float height)
+            {
+                var start = course[0];
+                var finish = course[course.Length - 1];
+                Vector3 fromStart = local - V(start.Position);
+                Vector3 fromFinish = local - V(finish.Position);
+                float before = Vector3.Dot(fromStart, V(start.Forward));
+                float after = Vector3.Dot(fromFinish, V(finish.Forward));
+                if (before < 0f)
+                {
+                    height = local.y;
+                    if (!skewedApron) return new Vector2(local.x, local.z);
+                    // Develop the slanted back edge without shifting the truck
+                    // threshold. At the seam lateral is the true section width.
+                    float apronX = local.x / Mathf.Max(.5f, 1f + local.z / (5.5f * RaidQuotaBridgeRoom.ApronLength));
+                    float lateralScale = Mathf.Lerp(1f, 1f / start.Right.Z, apronX / RaidQuotaBridgeRoom.ApronLength);
+                    return new Vector2(apronX, local.z * lateralScale);
+                }
+                if (after >= 0f)
+                {
+                    height = Vector3.Dot(fromFinish, V(finish.Up));
+                    return new Vector2(length + after, Vector3.Dot(fromFinish, V(finish.Right)));
+                }
+
+                // Locate the section planes and develop the ribbon in metres.
+                // A point above or across the deck must retain its station and side.
+                float best = float.PositiveInfinity;
+                Vector2 point = default;
+                height = 0f;
+                float from = before;
+                for (int i = 1; i < course.Length; i++)
+                {
+                    var a = course[i - 1];
+                    var b = course[i];
+                    Vector3 destination = V(b.Position);
+                    float to = Vector3.Dot(local - destination, V(b.Forward));
+                    if (from >= 0f && to <= 0f)
+                    {
+                        float t = from - to > .000001f ? from / (from - to) : 0f;
+                        Vector3 delta = local - Vector3.Lerp(V(a.Position), destination, t);
+                        if (delta.sqrMagnitude < best)
+                        {
+                            best = delta.sqrMagnitude;
+                            height = Vector3.Dot(delta, Vector3.Lerp(V(a.Up), V(b.Up), t).normalized);
+                            float lateral = Vector3.Dot(delta, Vector3.Lerp(V(a.Right), V(b.Right), t).normalized);
+                            point = new Vector2(RaidQuotaBridgeRoom.ApronLength +
+                                Mathf.Lerp(distances[i - 1], distances[i], t), lateral);
+                        }
+                    }
+                    from = to;
                 }
                 return point;
             }
@@ -225,36 +319,6 @@ namespace SpaceJourney
                 return ContactDistance(point, height, strict ? .015f : .42f);
             }
 
-            private static Vector2[] SphereOutline(bool east)
-            {
-                const int steps = 24;
-                float span = SphericalChamber.HalfReservation;
-                float width = SphericalChamber.HalfWidth;
-                float radius = SphericalChamber.Radius;
-                float edge = Mathf.Asin(width / radius);
-                var outline = new List<Vector2>();
-                if (east)
-                {
-                    outline.Add(new Vector2(span, -width));
-                    outline.Add(new Vector2(span, width));
-                }
-                Arc(east ? edge : 0f, Mathf.PI - edge);
-                outline.Add(new Vector2(-span, width));
-                outline.Add(new Vector2(-span, -width));
-                Arc(Mathf.PI + edge, east ? 2 * Mathf.PI - edge : 2 * Mathf.PI);
-                if (!east) outline.RemoveAt(outline.Count - 1);
-                return outline.ToArray();
-
-                void Arc(float from, float to)
-                {
-                    for (int i = 0; i <= steps; i++)
-                    {
-                        float angle = Mathf.Lerp(from, to, i / (float)steps);
-                        outline.Add(radius * new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)));
-                    }
-                }
-            }
-
             private static Vector2[] SphereRoute(int side)
             {
                 var start = SphericalChamber.BranchFrame(side, 0, 0, 0).Position;
@@ -329,21 +393,27 @@ namespace SpaceJourney
             internal readonly End B;
             internal readonly Vector3[] Transition;
             internal readonly bool Stairs;
+            internal readonly bool Rotary;
+            internal bool SharedSill;
+            internal float DisplayWidth = CorridorWidth;
             internal Vector2[] Path;
             internal bool Straight;
-            internal bool Bridge => !Stairs && Transition != null && Transition.Length > 1;
+            internal bool PlanarStair => Stairs && A.Floor.Owner != null && A.Floor.Owner == B.Floor.Owner &&
+                System.Numerics.Vector3.Dot(A.Floor.Floor.Pose.Up, B.Floor.Floor.Pose.Up) > .999f;
+            internal bool Bridge => !Stairs && !Rotary && Transition != null && Transition.Length > 1;
             internal Vector2 Start => A.Floor.Flat(A.Edge);
             internal Vector2 Finish => B.Floor.Flat(B.Edge);
             internal bool Visited;
             internal float ExploredFromA;
             internal float ExploredFromB;
 
-            internal Link(End a, End b, Vector3[] transition = null, bool stairs = false)
+            internal Link(End a, End b, Vector3[] transition = null, bool stairs = false, bool rotary = false)
             {
                 A = a;
                 B = b;
                 Transition = transition;
                 Stairs = stairs;
+                Rotary = rotary;
             }
 
             internal bool TryProjectTransition(Vector3 position, out float progress, out Vector3 tangent, out float error)
@@ -419,9 +489,11 @@ namespace SpaceJourney
         private float scale;
         private Vector2 origin;
         internal FloorView Stock { get; }
+        internal FloorView Entrance { get; }
         internal IReadOnlyList<FloorView> Floors => floors;
         internal IReadOnlyList<Link> Links => links;
         internal IReadOnlyList<Door> Doors => doors;
+        private readonly List<(Door A, Door B)> portalPairs = new();
 
         internal static RaidMapPlan Create(RaidPlan plan, Bounds? startBounds = null,
             RingRuntime ring = null, RaidPlan.End? ringEntrance = null, Matrix4x4? ringWorldToPlan = null,
@@ -431,10 +503,11 @@ namespace SpaceJourney
             var byRoom = new Dictionary<RaidPlan.Room, Dictionary<string, FloorView>>();
             var links = new List<Link>();
             var doors = new List<Door>();
+            var portalPairs = new List<(Door A, Door B)>();
             var flat = new Dictionary<FloorView, RaidPlanarLayout.FlatPose>();
             void Bind(FloorView view, int room, string floor)
             {
-                if (plan.Planar != null && plan.Planar.TryGetPose(room, floor, out var pose))
+                if (!plan.IsCoop && plan.Planar != null && plan.Planar.TryGetPose(room, floor, out var pose))
                     flat.Add(view, pose);
             }
             foreach (var room in plan.Rooms)
@@ -442,9 +515,35 @@ namespace SpaceJourney
                 var views = room.Module.Floors.ToDictionary(f => f.Id,
                     f => new FloorView(f, room.Frame, room.Module.Routes, room.Module.Geometry, room.Module.Id) { Owner = room });
                 byRoom.Add(room, views);
-                floors.AddRange(views.Values);
-                foreach (var (id, view) in views) Bind(view, room.Index, id);
-                ConnectFloors(room.Module.Routes, views.Values.ToArray(), links);
+                var ordered = room.Module.Floors.Select(floor => views[floor.Id]).ToArray();
+                floors.AddRange(ordered);
+                foreach (var view in ordered) Bind(view, room.Index, view.Floor.Id);
+                if (RaidQuotaBridgeRoom.IsVariant(room.Module.Id))
+                {
+                    var ground = views[RaidQuotaBridgeRoom.Ground];
+                    var dock = views[RaidQuotaBridgeRoom.Dock];
+                    float x = ground.Local.Max(point => point.x);
+                    // The planner pins these charts edge to edge. Render the
+                    // opening on both halves without inserting a passage gap.
+                    var groundEnd = new End(ground, new Vector2(x, 0), Vector2.right, RaidQuotaBridgeRoom.HalfWidth * 2f);
+                    var dockEnd = new End(dock, Vector2.zero, Vector2.left, RaidQuotaBridgeRoom.HalfWidth * 2f);
+                    if (plan.IsCoop) Physical(groundEnd, dockEnd);
+                    else
+                    {
+                        doors.Add(new Door(groundEnd, Color.white, false));
+                        doors.Add(new Door(dockEnd, Color.white, false));
+                    }
+                }
+                else if (plan.IsCoop && room.Module.Id == RaidQuotaRotaryRoom.Id)
+                {
+                    var near = views["ground"];
+                    var far = views[RaidQuotaRotaryRoom.LoadingFloor];
+                    float width = RaidQuotaRotaryRoom.DeckHalfWidth * 2f;
+                    var start = new End(near, new Vector2(near.Local.Max(point => point.x), 0), Vector2.right, width);
+                    var finish = new End(far, Vector2.zero, Vector2.left, width);
+                    links.Add(new Link(start, finish, rotary: true) { DisplayWidth = width });
+                }
+                else ConnectFloors(room.Module.Routes, ordered, links, plan.IsCoop);
 
             }
 
@@ -466,7 +565,10 @@ namespace SpaceJourney
 
             void Physical(End a, End b, Vector3[] course = null)
             {
-                links.Add(new Link(a, b, course));
+                links.Add(new Link(a, b, course)
+                {
+                    DisplayWidth = plan.IsCoop ? Mathf.Min(a.Width, b.Width) : CorridorWidth
+                });
                 doors.Add(new Door(a, Color.white, false));
                 doors.Add(new Door(b, Color.white, false));
             }
@@ -501,6 +603,9 @@ namespace SpaceJourney
             floors.Insert(0, stock);
             Bind(stock, RaidPlanarLayout.Stock, RaidPlanarLayout.StockFloor);
             var entranceEnd = DockEnd(entrance);
+            // The truck opens directly onto its entrance deck. Show its actual
+            // shape from the truck without discovering the rooms beyond it.
+            entranceEnd.Floor.Revealed = true;
             var stockOpening = new Pose(entranceEnd.Opening.position, Quaternion.LookRotation(-entrance.Outward, entrance.Up));
             Physical(new End(stock, Vector2.zero, Vector2.left, entranceEnd.Width, opening: stockOpening,
                 height: entranceEnd.OpeningHeight), entranceEnd);
@@ -510,8 +615,11 @@ namespace SpaceJourney
             {
                 var color = pair < PairColors.Length ? PairColors[pair] :
                     (Color32)Color.HSVToRGB(Mathf.Repeat(pair * .618034f, 1f), .68f, .96f);
-                doors.Add(new Door(a, color, true));
-                doors.Add(new Door(b, color, true));
+                var first = new Door(a, color, true);
+                var second = new Door(b, color, true);
+                doors.Add(first);
+                doors.Add(second);
+                portalPairs.Add((first, second));
                 pair++;
             }
             foreach (var (a, b) in plan.Portals) PortalPair(DockEnd(a), DockEnd(b));
@@ -557,7 +665,9 @@ namespace SpaceJourney
                 foreach (var portal in ring.Portals) PortalPair(PortalEnd(portal.A), PortalEnd(portal.B));
             }
 
-            return new RaidMapPlan(floors, links, doors, stock, flat);
+            var map = new RaidMapPlan(floors, links, doors, stock, entranceEnd.Floor, flat, plan.IsCoop);
+            map.portalPairs.AddRange(portalPairs);
+            return map;
         }
 
         private static FloorView Rectangle(string name, Pose pose, Rect bounds) =>
@@ -581,12 +691,18 @@ namespace SpaceJourney
         }
 
         private RaidMapPlan(List<FloorView> floors, List<Link> links, List<Door> doors,
-            FloorView stock, IReadOnlyDictionary<FloorView, RaidPlanarLayout.FlatPose> flat)
+            FloorView stock, FloorView entrance, IReadOnlyDictionary<FloorView, RaidPlanarLayout.FlatPose> flat, bool coop)
         {
             this.floors = floors;
             this.links = links;
             this.doors = doors;
             Stock = stock;
+            Entrance = entrance;
+            if (coop)
+            {
+                PlaceCoopFloors();
+                return;
+            }
             if (flat.Count == floors.Count)
             {
                 foreach (var (floor, pose) in flat) floor.Place(pose.Position, pose.Angle);
@@ -598,11 +714,27 @@ namespace SpaceJourney
                 }
                 return;
             }
+            // Older seeds can use the physical-placement fallback without a flat
+            // plan. Route around the complete rolled quota as one contiguous
+            // footprint, then split it into its two projection charts.
+            var joined = floors.Where(floor => floor.Floor.Id == RaidQuotaBridgeRoom.Dock &&
+                RaidQuotaBridgeRoom.IsVariant(floor.Owner?.Module.Id)).Select(dock =>
+                {
+                    var ground = floors.Single(floor => floor.Owner == dock.Owner &&
+                        floor.Floor.Id == RaidQuotaBridgeRoom.Ground);
+                    return (Ground: ground, Dock: dock, Outline: ground.Local, Index: floors.IndexOf(dock));
+                }).ToArray();
+            foreach (var (ground, dock, _, _) in joined)
+            {
+                ground.Local = RaidQuotaBridgeRoom.MapFootprint(ground.Owner.Module).Select(Point).ToArray();
+                floors.Remove(dock);
+            }
             const int placementAttempts = 64;
             for (int attempt = 0; attempt < placementAttempts; attempt++)
             {
                 if (!TryArrangePassages(Gap, attempt)) continue;
                 FitCanvas(rotatePassages: true);
+                RestoreCharts();
                 return;
             }
             for (int pass = 0; pass < 3; pass++)
@@ -623,6 +755,7 @@ namespace SpaceJourney
                 if (TryRouteLinks())
                 {
                     MergeCollinearBridges();
+                    RestoreCharts();
                     return;
                 }
                 if (pass == 2)
@@ -633,11 +766,23 @@ namespace SpaceJourney
                     if (TryRouteLinks(smooth: false))
                     {
                         MergeCollinearBridges();
+                        RestoreCharts();
                         return;
                     }
                 }
             }
             throw new InvalidOperationException("No non-crossing physical route on the flat raid map.");
+
+            void RestoreCharts()
+            {
+                foreach (var (ground, dock, outline, index) in joined.OrderBy(item => item.Index))
+                {
+                    ground.Local = outline;
+                    ground.Place(ground.Position, ground.Angle);
+                    dock.Place(ground.Flat(new Vector2(outline.Max(p => p.x), 0)), ground.Angle);
+                    floors.Insert(index, dock);
+                }
+            }
 
             void FitCanvas(bool rotatePassages = false)
             {
@@ -794,7 +939,7 @@ namespace SpaceJourney
                 blocked[y * Width + x] = true;
         }
 
-        private static void ConnectFloors(IReadOnlyList<HaulRoute> routes, FloorView[] floors, List<Link> links)
+        private static void ConnectFloors(IReadOnlyList<HaulRoute> routes, FloorView[] floors, List<Link> links, bool coop)
         {
             if (floors.Length < 2) return;
             var added = new HashSet<(FloorView, FloorView)>();
@@ -839,7 +984,19 @@ namespace SpaceJourney
                             .Select(frame => surface.Room.position + surface.Room.rotation * V(frame.Position)).ToArray();
                         bool stairs = landingKnot > previousKnot &&
                             Vector3.Distance(transition[0], transition[transition.Length - 1]) > .5f;
-                        links.Add(new Link(new End(previous, previousPoint), new End(surface, landing), transition, stairs));
+                        // Internal stairs can begin well inside the room. Their walkable knots
+                        // are the openings, even when projecting them to the nearest wall is closer.
+                        bool innerLanding = coop && stairs;
+                        float width = innerLanding ? CorridorWidth : 3f;
+                        Vector2? outwardA = null, outwardB = null;
+                        if (innerLanding)
+                        {
+                            outwardA = previous.Project(transition[1], out _) - previousPoint;
+                            outwardB = surface.Project(transition[transition.Length - 2], out _) - landing;
+                        }
+                        var a = new End(previous, previousPoint, outwardA, width, interior: innerLanding);
+                        var b = new End(surface, landing, outwardB, width, interior: innerLanding);
+                        links.Add(new Link(a, b, transition, stairs));
                     }
                     previous = surface;
                     previousPoint = point;
@@ -1242,7 +1399,7 @@ namespace SpaceJourney
                     // Direct doors use the opening's own frame. A nearby fold or stair must
                     // never take precedence over a different room's established floor.
                     if (floor != null && floor != link.A.Floor && floor != link.B.Floor) continue;
-                    if (link.Transition == null && !visit) continue;
+                    if (link.SharedSill || link.Rotary || link.Transition == null && !visit) continue;
                     if (!link.TryProjectTransition(position, out float t, out var direction, out float error) ||
                         error >= nearest) continue;
                     passage = link;
@@ -1259,12 +1416,20 @@ namespace SpaceJourney
                     {
                         currentPassage = passage;
                         if (lastRoom == passage.A.Floor)
-                            passage.ExploredFromA = Mathf.Max(passage.ExploredFromA, progress);
+                            Explore(ref passage.ExploredFromA, progress);
                         else if (lastRoom == passage.B.Floor)
-                            passage.ExploredFromB = Mathf.Max(passage.ExploredFromB, 1f - progress);
+                            Explore(ref passage.ExploredFromB, 1f - progress);
                     }
                     return true;
                 }
+            }
+            // At a seam, keep using the last mapped floor within its geometric
+            // margin even if neither room trigger owns the player's feet.
+            if (floor == null && visit && currentFloor != null &&
+                currentFloor.FloorDistance(position, out Vector2 boundary) <= .85f)
+            {
+                floor = currentFloor;
+                point = floor.Flat(boundary);
             }
             if (floor == null) return false;
             if (visit)
@@ -1272,13 +1437,13 @@ namespace SpaceJourney
                 if (currentPassage != null &&
                     (lastRoom == currentPassage.A.Floor && floor == currentPassage.B.Floor ||
                      lastRoom == currentPassage.B.Floor && floor == currentPassage.A.Floor))
-                    currentPassage.Visited = true;
+                    Discover(ref currentPassage.Visited);
                 currentPassage = null;
                 lastRoom = currentFloor = floor;
-                floor.Revealed = true;
+                Discover(ref floor.Revealed);
                 foreach (var door in doors)
                     if (door.Portal && door.End.Floor == floor && door.CanDiscover(position))
-                        door.Revealed = true;
+                        Discover(ref door.Revealed);
             }
             heading = floor.Flat(floor.Project(position + forward * .4f, out _)) - point;
             return true;

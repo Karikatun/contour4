@@ -11,7 +11,10 @@ namespace Contour4.NativeRaid.Runtime
     {
         Ordinary,
         Progressive,
+        Rolled,
         Rotary,
+        RotaryRolled,
+        SingleBridge,
     }
 
     internal static class RaidExtraction
@@ -23,6 +26,7 @@ namespace Contour4.NativeRaid.Runtime
         internal const string BentBridgeId = "extraction-ruined-bridge-bent";
         internal const int StraightBridgeUnlock = 5;
         internal const int BentBridgeUnlock = 9;
+        internal const string BalanceOnBridge = "Balance the stock cart on the narrow deck.";
         internal const float Length = 17f;
         internal const float Width = 12f;
         internal const float ShaftTop = 34f;
@@ -34,19 +38,34 @@ namespace Contour4.NativeRaid.Runtime
         internal static HaulRoute LoadingRoute(GrayModule module) =>
             module.Routes.Single(route => route.To == Machine);
 
+        internal static bool IsBridgeQuota(string id) =>
+            id is StraightBridgeId or BentBridgeId || RaidQuotaBridgeRoom.IsVariant(id);
+
         internal static Quaternion FaceLoading(ModulePose approach, UnityEngine.Vector3 loadingDirection)
         {
             return Quaternion.LookRotation(-RaidPlan.Vector(approach.Forward), RaidPlan.Vector(approach.Up)) *
                 Quaternion.Inverse(Quaternion.LookRotation(loadingDirection, UnityEngine.Vector3.up));
         }
 
+        internal static bool RollsQuotaAt(int completedLevels, int slot, int seed) => slot switch
+        {
+            0 => completedLevels >= StraightBridgeUnlock && (unchecked((uint)seed) & 3u) == 1,
+            1 => completedLevels >= BentBridgeUnlock && (unchecked((uint)seed) & 3u) == 3,
+            _ => false,
+        };
+
         internal static GrayModule CreateForSlot(int completedLevels, int slot, QuotaLayout layout, int seed) => slot switch
         {
-            0 when layout == QuotaLayout.Rotary => RaidQuotaRotaryRoom.Create(RaidQuotaRotaryRoom.TurnDegrees(seed)),
+            0 when layout is QuotaLayout.Rotary or QuotaLayout.RotaryRolled =>
+                RaidQuotaRotaryRoom.Create(RaidQuotaRotaryRoom.TurnDegrees(seed)),
+            _ when (layout is QuotaLayout.Rolled or QuotaLayout.RotaryRolled) && RollsQuotaAt(completedLevels, slot, seed) =>
+                RaidQuotaBridgeRoom.Create(direct: slot == 1),
             0 when layout != QuotaLayout.Ordinary && completedLevels >= StraightBridgeUnlock =>
                 RaidExtractionBridge.Create(StraightBridgeId, Entry, Machine, bent: false),
-            1 when layout != QuotaLayout.Ordinary && completedLevels >= BentBridgeUnlock =>
+            1 when layout is not (QuotaLayout.Ordinary or QuotaLayout.SingleBridge) && completedLevels >= BentBridgeUnlock =>
                 RaidExtractionBridge.Create(BentBridgeId, Entry, Machine, bent: true),
+            1 when layout is QuotaLayout.Rotary or QuotaLayout.RotaryRolled && completedLevels >= StraightBridgeUnlock =>
+                RaidExtractionBridge.Create(StraightBridgeId, Entry, Machine, bent: false),
             _ => Create(),
         };
 

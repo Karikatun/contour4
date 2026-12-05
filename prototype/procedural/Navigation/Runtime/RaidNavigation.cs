@@ -174,20 +174,24 @@ namespace Contour4.Procedural.Navigation
         internal RaidSightKind Sight(RaidFloor observerFloor, Vector3 eye, Vector3 forward, RaidEnemyProfile profile,
             RaidTarget player, Rigidbody observerBody)
         {
-            if (!Includes(observerFloor) || !player || player.Owner != this || !player.HasSightPoint || profile == null ||
-                !RaidGeometry.Finite(eye) || !RaidGeometry.Finite(forward) || forward.sqrMagnitude < .000001f)
+            if (!player || player.Owner != this || !player.HasSightPoint)
                 return RaidSightKind.None;
+            return Sight(observerFloor, eye, forward, profile, player.Floor, player.SightPoint, observerBody);
+        }
 
-            var target = player.SightPoint;
-            if (!RaidGeometry.Finite(target))
+        internal RaidSightKind Sight(RaidFloor observerFloor, Vector3 eye, Vector3 forward, RaidEnemyProfile profile,
+            RaidFloor targetFloor, Vector3 target, Rigidbody observerBody)
+        {
+            if (!Includes(observerFloor) || !Includes(targetFloor) || profile == null || !RaidGeometry.Finite(eye) ||
+                !RaidGeometry.Finite(target) || !RaidGeometry.Finite(forward) || forward.sqrMagnitude < .000001f)
                 return RaidSightKind.None;
             var links = outgoing[observerFloor];
-            if (player.Floor == observerFloor && InSight(target - eye, forward, profile) && RayIsClear(eye, target))
+            if (targetFloor == observerFloor && InSight(target - eye, forward, profile) && RayIsClear(eye, target))
                 return RaidSightKind.Direct;
 
             foreach (var edge in links)
             {
-                if (edge.To != player.Floor)
+                if (edge.To != targetFloor)
                     continue;
                 if ((edge.Kind is RaidRouteKind.PhysicalPassage or RaidRouteKind.OrientedDeck ||
                     edge.Kind == RaidRouteKind.Stairs && profile.MaximumStepHeight > 0f) &&
@@ -285,6 +289,15 @@ namespace Contour4.Procedural.Navigation
                 HasFloor(floor, supported);
         }
 
+        internal bool TryMapWalk(RaidFloor floor, Vector3 start, Vector3 goal, out Vector3[] corners)
+        {
+            corners = null;
+            if (!Includes(floor)) return false;
+            var surface = referenceSurfaces.TryGetValue(floor, out var reference) ? reference : surfaces[floor];
+            return surface.TrySample(start, 1f, out var from) && surface.TrySample(goal, 1f, out var to) &&
+                surface.TryPath(from, to, out corners);
+        }
+
         private RaidNavSurface Surface(RaidFloor floor, RaidEnemyProfile profile) =>
             profile != null && profile.Radius <= .35f && (floor.NarrowDeck || profile.Height <= 1.80f) &&
                 referenceSurfaces.TryGetValue(floor, out var reference) ? reference : surfaces[floor];
@@ -303,12 +316,24 @@ namespace Contour4.Procedural.Navigation
             return RayIsClear(feet + rayHeight, goal + rayHeight);
         }
 
-        private bool HasFloor(RaidFloor floor, Vector3 feet, RaidFloor neighbor = null)
+        internal bool TryProjectChaseGoal(RaidFloor floor, Vector3 feet, RaidEnemyProfile profile, out Vector3 goal)
+        {
+            if (TryProjectPursuitGoal(floor, feet, profile, out goal)) return true;
+            if (!Includes(floor) || !RaidGeometry.Finite(feet)) return false;
+
+            Vector3 origin = feet + floor.Up * .16f;
+            return physics.Raycast(origin, -floor.Up, out var hit, 1.40f, layout.SolidMask, QueryTriggerInteraction.Ignore) &&
+                RaidGeometry.Supports(physics, hit, origin, floor.Up, .8f, layout.SolidMask, floor.Support, null, portalHits) &&
+                TryProjectPursuitGoal(floor, hit.point, profile, out goal);
+        }
+
+        private bool HasFloor(RaidFloor floor, Vector3 feet, RaidFloor neighbor = null, Collider seamSupport = null)
         {
             Vector3 up = floor.Up;
             Vector3 origin = feet + up * .14f;
             return physics.Raycast(origin, -up, out var hit, .3f, layout.SolidMask, QueryTriggerInteraction.Ignore) &&
-                RaidGeometry.Supports(physics, hit, origin, up, .8f, layout.SolidMask, floor.Support, neighbor?.Support, portalHits);
+                RaidGeometry.Supports(physics, hit, origin, up, .8f, layout.SolidMask, floor.Support, neighbor?.Support,
+                    portalHits, seamSupport);
         }
 
         public bool TryGetRouteKind(RaidFloor from, Vector3 start, RaidFloor to, Vector3 goal,
@@ -346,10 +371,34 @@ namespace Contour4.Procedural.Navigation
                         continue;
                     reached.Add(edge);
                     var first = node.First.Edge == null ? new Plan(local, edge) : node.First;
+                    if (edge.Kind is RaidRouteKind.OrientedDeck or RaidRouteKind.Portal && !first.NeedsLocalMotor)
+                        first = new Plan(first.Corners, first.Edge, true);
                     queue.Enqueue(new SearchNode(edge.To, landing, first));
                 }
             }
             return false;
+        }
+
+        internal Edge OrientedDeck(RaidFloor from, RaidFloor to) => outgoing[from].Find(edge =>
+            edge.To == to && edge.Kind == RaidRouteKind.OrientedDeck);
+
+        internal bool TryPlanToDeck(RaidFloor from, Vector3 start, DeckGoal goal, RaidEnemyProfile profile,
+            Rigidbody traveller, out Plan result)
+        {
+            var forward = goal.Forward;
+            var reverse = goal.Reverse;
+            bool startNear = from == forward.From || from != reverse.From && goal.Cursor * 2 < forward.Deck.Count;
+            return startNear ? TryApproach(forward, reverse, out result) || TryApproach(reverse, forward, out result) :
+                TryApproach(reverse, forward, out result) || TryApproach(forward, reverse, out result);
+
+            bool TryApproach(Edge entry, Edge opposite, out Plan plan)
+            {
+                plan = default;
+                if (!TryTransition(entry, profile, out var approach, out _, traveller) ||
+                    !TryPlan(from, start, entry.From, approach, profile, opposite, out plan, traveller)) return false;
+                plan = new Plan(plan.Corners, plan.Edge ?? entry, true);
+                return true;
+            }
         }
 
         internal bool TryTransition(Edge edge, RaidEnemyProfile profile, out Vector3 approach, out Vector3 landing,
@@ -363,7 +412,8 @@ namespace Contour4.Procedural.Navigation
             stairCourse = null;
             if (edge.Kind == RaidRouteKind.PhysicalPassage)
                 return TryStand(edge.From, edge.Approach, profile, out approach) &&
-                    TryStand(edge.To, edge.Landing, profile, out landing) && PhysicalIsClear(edge, approach, landing, profile);
+                    TryStand(edge.To, edge.Landing, profile, out landing) &&
+                    PhysicalIsClearFor(edge, approach, landing, profile, portalTraveller);
 
             if (edge.Kind == RaidRouteKind.Stairs)
                 return profile.MaximumStepHeight > 0f &&
@@ -376,52 +426,117 @@ namespace Contour4.Procedural.Navigation
                 if (!profile.Reorients || !TryStand(edge.From, edge.Approach, profile, out approach) ||
                     !TryStand(edge.To, edge.Landing, profile, out landing)) return false;
                 for (int i = 0; i < edge.Deck.Count; i++)
-                    if (!DeckIsClear(edge.Deck, edge.Deck.World(i), profile)) return false;
+                    if (!DeckIsClearFor(edge.Deck, edge.Deck.World(i), profile, portalTraveller)) return false;
                 return true;
             }
 
-            if (!profile.WalksPortals || (edge.Use & RaidPortalUse.Walking) == 0 ||
-                (!profile.Reorients && Vector3.Dot(edge.From.Up, edge.To.Up) < .999f) ||
-                !TryStand(edge.From, edge.Approach, profile, out approach) || !TryStand(edge.To, edge.Landing, profile, out landing) ||
-                !PortalPad(edge.Entry, approach, profile, out var entryThreshold) ||
+            if (!TryPortalTraversal(edge, profile, portalTraveller, out var course))
+                return false;
+            approach = course.Approach;
+            landing = course.Landing;
+            return true;
+        }
+
+        internal bool TryPortalTraversal(Edge edge, RaidEnemyProfile profile, Rigidbody traveller, out PortalCourse course)
+        {
+            course = default;
+            if (!CanWalkPortal(edge, profile) ||
+                !TryStand(edge.From, edge.Approach, profile, out var approach) ||
+                !TryStand(edge.To, edge.Landing, profile, out var landing) ||
+                !TryPortalCourse(edge, approach, landing, profile, out course))
+                return false;
+            return PortalLeg(edge.Entry, course.Approach, course.Entry, profile, traveller) &&
+                PortalLeg(edge.Exit, course.Landing, course.Exit, profile, traveller);
+        }
+
+        private static bool CanWalkPortal(Edge edge, RaidEnemyProfile profile) =>
+            edge.Kind == RaidRouteKind.Portal && profile.WalksPortals && (edge.Use & RaidPortalUse.Walking) != 0 &&
+            (profile.Reorients || Vector3.Dot(edge.From.Up, edge.To.Up) >= .999f);
+
+        private static bool TryPortalCourse(Edge edge, Vector3 approach, Vector3 landing, RaidEnemyProfile profile,
+            out PortalCourse course)
+        {
+            course = default;
+            if (!PortalPad(edge.Entry, approach, profile, out var entryThreshold) ||
                 !PortalPad(edge.Exit, landing, profile, out var exitThreshold) ||
                 Vector3.Distance(edge.Map(entryThreshold), exitThreshold) > .18f)
                 return false;
             entryThreshold -= edge.Entry.Normal * edge.Entry.WalkingInset;
             exitThreshold -= edge.Exit.Normal * edge.Exit.WalkingInset;
-            return PortalEntryTravel(approach, entryThreshold, edge.From.Up, profile, portalTraveller) &&
-                BodyTravel(exitThreshold, landing, edge.To.Up, profile) &&
-                SegmentHasFloor(edge.From, null, approach, entryThreshold - edge.Entry.Normal * .04f) &&
-                SegmentHasFloor(edge.To, null, landing, exitThreshold - edge.Exit.Normal * .04f);
+            course = new PortalCourse(approach, entryThreshold, exitThreshold, landing);
+            return true;
+        }
+
+        // "Threshold" may be at the very edge of the mesh. The capsule sweep
+        // reaches it, while the support sample stops just inside the sill.
+        internal bool PortalLeg(RaidAperture aperture, Vector3 pad, Vector3 threshold, RaidEnemyProfile profile,
+            Rigidbody traveller) =>
+            BodyTravelFor(pad, threshold, aperture.Floor.Up, profile, traveller) &&
+            SegmentHasFloor(aperture.Floor, null, pad, threshold - aperture.Normal * .04f);
+
+        internal bool TryPortalArrival(Edge edge, PortalCourse course, Pose source, RaidEnemyProfile profile,
+            Rigidbody traveller, out Pose arrival) =>
+            TryPortalArrivalPose(edge, course, source, profile, out arrival) &&
+            PortalLeg(edge.Exit, course.Landing, arrival.position, profile, traveller);
+
+        private static bool TryPortalArrivalPose(Edge edge, PortalCourse course, Pose source, RaidEnemyProfile profile,
+            out Pose arrival)
+        {
+            arrival = default;
+            if ((source.position - course.Entry).sqrMagnitude > .012f * .012f)
+                return false;
+            // Optical mapping flips signed depth. Restore the two physical
+            // entry/exit insets so feet emerge on the destination's supported side.
+            Vector3 feet = edge.Map(source.position) -
+                edge.Exit.Normal * (edge.Entry.WalkingInset + edge.Exit.WalkingInset);
+            if ((feet - course.Exit).sqrMagnitude > .18f * .18f ||
+                !FitsPortalFeet(edge.Exit, feet, profile))
+                return false;
+            arrival = new Pose(feet, edge.Rotation * source.rotation);
+            return true;
         }
 
         private static bool PortalPad(RaidAperture end, Vector3 feet, RaidEnemyProfile profile, out Vector3 threshold)
         {
             var local = end.Local(feet);
             threshold = feet - local.z * end.Normal;
-            float halfHeight = end.Size.y * .5f;
             return local.z <= -profile.Radius - RaidGeometry.Skin && local.z >= -1.5f &&
+                FitsPortalFeet(end, feet, profile);
+        }
+
+        private static bool FitsPortalFeet(RaidAperture end, Vector3 feet, RaidEnemyProfile profile)
+        {
+            var local = end.Local(feet);
+            float halfHeight = end.Size.y * .5f;
+            return
                 Mathf.Abs(local.x) + profile.Radius + RaidGeometry.Skin <= end.Size.x * .5f &&
                 local.y >= -halfHeight - .055f &&
                 local.y + profile.Height + RaidGeometry.Skin <= halfHeight;
         }
 
-        internal bool PhysicalIsClear(Edge edge, Vector3 from, Vector3 to, RaidEnemyProfile profile)
+        internal bool PhysicalIsClear(Edge edge, Vector3 from, Vector3 to, RaidEnemyProfile profile) =>
+            PhysicalIsClearFor(edge, from, to, profile, null);
+
+        internal bool PhysicalIsClearFor(Edge edge, Vector3 from, Vector3 to, RaidEnemyProfile profile, Rigidbody traveller)
         {
             return Mathf.Abs(Vector3.Dot(to - from, edge.From.Up)) <= .12f &&
-                BodyTravel(from, to, edge.From.Up, profile) && SegmentHasFloor(edge.From, edge.To, from, to);
+                BodyTravelFor(from, to, edge.From.Up, profile, traveller) &&
+                SegmentHasFloor(edge.From, edge.To, from, to, edge.SeamSupport);
         }
 
-        internal bool DeckIsClear(RaidDeckPassage deck, Pose sample, RaidEnemyProfile profile)
+        internal bool DeckIsClear(RaidDeckPassage deck, Pose sample, RaidEnemyProfile profile) =>
+            DeckIsClearFor(deck, sample, profile, null);
+
+        internal bool DeckIsClearFor(RaidDeckPassage deck, Pose sample, RaidEnemyProfile profile, Rigidbody traveller)
         {
             Vector3 up = sample.up;
-            return BodyClear(sample.position, up, profile) &&
+            return BodyClearFor(sample.position, up, profile, traveller) &&
                 physics.SphereCast(sample.position + up * .115f, .045f, -up, out var hit, .26f, layout.SolidMask,
                     QueryTriggerInteraction.Ignore) && deck.Supports.Contains(hit.collider) &&
                 Vector3.Dot(hit.normal, up) >= .66f;
         }
 
-        private bool SegmentHasFloor(RaidFloor first, RaidFloor second, Vector3 from, Vector3 to)
+        private bool SegmentHasFloor(RaidFloor first, RaidFloor second, Vector3 from, Vector3 to, Collider seamSupport = null)
         {
             Vector3 segment = to - from;
             int samples = Mathf.Max(1, Mathf.CeilToInt(segment.magnitude / .075f));
@@ -437,42 +552,38 @@ namespace Contour4.Procedural.Navigation
             }
             return true;
 
-            bool Supported(Vector3 point) => HasFloor(first, point, second) ||
-                (second != null && HasFloor(second, point, first));
+            bool Supported(Vector3 point) => HasFloor(first, point, second, seamSupport) ||
+                (second != null && HasFloor(second, point, first, seamSupport));
         }
 
-        internal bool BodyClear(Vector3 feet, Vector3 up, RaidEnemyProfile profile)
+        internal bool BodyClear(Vector3 feet, Vector3 up, RaidEnemyProfile profile) =>
+            BodyClearFor(feet, up, profile, null);
+
+        internal bool BodyClearFor(Vector3 feet, Vector3 up, RaidEnemyProfile profile, Rigidbody traveller)
         {
             Capsule(feet, up, profile, out var lower, out var upper);
+            if (traveller)
+                return !HasForeignOverlap(physics.OverlapCapsule(lower, upper, profile.Radius, portalOverlaps,
+                    layout.SolidMask, QueryTriggerInteraction.Ignore), traveller);
             return physics.OverlapCapsule(lower, upper, profile.Radius, probe, layout.SolidMask,
                 QueryTriggerInteraction.Ignore) == 0;
         }
 
-        internal bool BodyTravel(Vector3 from, Vector3 to, Vector3 up, RaidEnemyProfile profile)
+        internal bool BodyTravel(Vector3 from, Vector3 to, Vector3 up, RaidEnemyProfile profile) =>
+            BodyTravelFor(from, to, up, profile, null);
+
+        internal bool BodyTravelFor(Vector3 from, Vector3 to, Vector3 up, RaidEnemyProfile profile, Rigidbody traveller)
         {
-            if (!BodyClear(from, up, profile) || !BodyClear(to, up, profile))
+            if (!BodyClearFor(from, up, profile, traveller) || !BodyClearFor(to, up, profile, traveller))
                 return false;
             var delta = to - from;
-            Capsule(from, up, profile, out var lower, out var upper);
-            return delta.sqrMagnitude < .000001f || !physics.CapsuleCast(lower, upper, profile.Radius, delta.normalized,
-                out _, delta.magnitude, layout.SolidMask, QueryTriggerInteraction.Ignore);
-        }
-
-        private bool PortalEntryTravel(Vector3 from, Vector3 to, Vector3 up, RaidEnemyProfile profile, Rigidbody traveller)
-        {
-            if (!traveller) return BodyTravel(from, to, up, profile);
-            Capsule(from, up, profile, out var lower, out var upper);
-            var delta = to - from;
-            int atStart = physics.OverlapCapsule(lower, upper, profile.Radius, portalOverlaps,
-                layout.SolidMask, QueryTriggerInteraction.Ignore);
-            if (HasForeignOverlap(atStart, traveller)) return false;
-            int atEnd = physics.OverlapCapsule(lower + delta, upper + delta, profile.Radius, portalOverlaps,
-                layout.SolidMask, QueryTriggerInteraction.Ignore);
-            if (HasForeignOverlap(atEnd, traveller)) return false;
             if (delta.sqrMagnitude < .000001f) return true;
-            int hits = physics.CapsuleCast(lower, upper, profile.Radius, delta.normalized, portalHits,
-                delta.magnitude, layout.SolidMask, QueryTriggerInteraction.Ignore);
-            return !HasForeignHit(hits, traveller);
+            Capsule(from, up, profile, out var lower, out var upper);
+            if (traveller)
+                return !HasForeignHit(physics.CapsuleCast(lower, upper, profile.Radius, delta.normalized, portalHits,
+                    delta.magnitude, layout.SolidMask, QueryTriggerInteraction.Ignore), traveller);
+            return !physics.CapsuleCast(lower, upper, profile.Radius, delta.normalized,
+                out _, delta.magnitude, layout.SolidMask, QueryTriggerInteraction.Ignore);
         }
 
         private static void Capsule(Vector3 feet, Vector3 up, RaidEnemyProfile profile, out Vector3 lower,
@@ -487,6 +598,7 @@ namespace Contour4.Procedural.Navigation
             internal RaidFloor From { get; private set; }
             internal RaidFloor To { get; private set; }
             private RaidWalkPassage Passage { get; set; }
+            internal Collider SeamSupport => Passage?.SeamSupport;
             internal RaidDeckPassage Deck { get; private set; }
             internal Vector3 Approach => Passage?.Approach ?? Deck?.World(0).position ?? Entry.Approach;
             internal Vector3 Landing => Passage?.Landing ?? Deck?.World(Deck.Count - 1).position ?? Exit.Approach;
@@ -520,9 +632,75 @@ namespace Contour4.Procedural.Navigation
 
         internal readonly struct Plan
         {
-            internal Plan(Vector3[] corners, Edge edge) { Corners = corners; Edge = edge; }
+            internal Plan(Vector3[] corners, Edge edge, bool needsLocalMotor = false)
+            {
+                Corners = corners;
+                Edge = edge;
+                NeedsLocalMotor = needsLocalMotor;
+            }
             internal Vector3[] Corners { get; }
             internal Edge Edge { get; }
+            internal bool NeedsLocalMotor { get; }
+        }
+
+        internal readonly struct PortalCourse
+        {
+            internal readonly Vector3 Approach, Entry, Exit, Landing;
+
+            internal PortalCourse(Vector3 approach, Vector3 entry, Vector3 exit, Vector3 landing)
+            {
+                Approach = approach;
+                Entry = entry;
+                Exit = exit;
+                Landing = landing;
+            }
+        }
+
+        internal readonly struct DeckGoal
+        {
+            private readonly Vector3 localPosition;
+
+            internal DeckGoal(Edge forward, Edge reverse, float cursor, float axial, float transverse, Vector3 position)
+            {
+                Forward = forward;
+                Reverse = reverse;
+                Cursor = cursor;
+                Axial = axial;
+                Transverse = transverse;
+                localPosition = forward.Deck.Local(position);
+            }
+
+            internal Edge Forward { get; }
+            internal Edge Reverse { get; }
+            internal float Cursor { get; }
+            internal float Axial { get; }
+            internal float Transverse { get; }
+            internal bool Valid => Forward != null;
+            internal Vector3 Position => Forward.Deck.World(localPosition);
+
+            internal bool TryCursor(Edge direction, out float cursor)
+            {
+                cursor = default;
+                if (!Valid || direction != Forward && direction != Reverse) return false;
+                cursor = direction == Forward ? Cursor : direction.Deck.Count - 1 - Cursor;
+                return true;
+            }
+
+            internal static float ProjectCursor(float coordinate, IReadOnlyList<float> authored)
+            {
+                int lo = 0, hi = authored.Count - 1;
+                while (hi - lo > 1)
+                {
+                    int mid = (lo + hi) / 2;
+                    if (authored[mid] < coordinate) lo = mid;
+                    else hi = mid;
+                }
+                return lo + Mathf.InverseLerp(authored[lo], authored[hi], coordinate);
+            }
+
+            internal static float NextCursor(float cursor, float goal) => cursor < goal ?
+                Mathf.Min(MathF.Floor(cursor) + 1, goal) :
+                Mathf.Max(MathF.Ceiling(cursor) - 1, goal);
         }
 
         private readonly struct SearchNode

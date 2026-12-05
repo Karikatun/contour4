@@ -1,0 +1,22 @@
+# Build-Local computes the compiler revision from raw SHA-256 inputs.
+# Preserve the verified snapshot bytes on every platform and in source ZIPs.
+/prototype/procedural/Catalog/*.cs -text
+/prototype/procedural/Source/*.cs -text
+/prototype/procedural/Navigation/Runtime/*.cs -text
+/prototype/procedural/NativeRaid/Assets/truck-routes.json -text
+/prototype/procedural/NativeRaid/Build/*.cs -text
+/prototype/procedural/NativeRaid/Enemies/*.cs -text
+/prototype/procedural/NativeRaid/Generation/*.cs -text
+/prototype/procedural/NativeRaid/Generation/*.csproj -text
+/prototype/ring/Plugin/*.cs -text
+/prototype/ring/Plugin/*.csproj -text
+/prototype/ring/README.md -text
+/prototype/ring/manifest.json -text
+/prototype/ring/Pack.ps1 -text
+/prototype/ring/Test-PackagePair.ps1 -text
+/prototype/ring/Authoring/*.py -text
+/prototype/room-concepts/l03-rebuild-v109/loot-hide-sites.json -text
+/release/Build-Local.ps1 -text
+/release/Invoke-QuietDotnet.ps1 -text
+/release/input-lock.json -text
+/release/contour4-l03.roompack binary

@@ -1,12 +1,12 @@
 {
   "name": "Contour4",
-  "version_number": "0.3.9",
+  "version_number": "0.3.57",
   "website_url": "",
-  "description": "A solo gravity ring and seeded procedural raid for R.E.P.O. 0.5.2.",
+  "description": "A solo gravity ring and experimental co-op procedural raid for R.E.P.O. 0.5.4.",
   "dependencies": [
     "BepInEx-BepInExPack-5.4.2305",
     "Zehs-REPOLib-4.5.1",
-    "SpaceJourney-Contour4Valuables-0.2.4"
+    "SpaceJourney-Contour4Valuables-0.2.7"
   ]
 }
 

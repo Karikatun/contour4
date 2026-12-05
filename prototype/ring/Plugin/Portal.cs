@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using Contour4.NativeRaid;
+using Contour4.NativeRaid.Runtime;
 using UnityEngine;
 
 namespace SpaceJourney;
@@ -9,8 +10,8 @@ internal readonly struct Crossing
 {
     internal PortalEnd Entry { get; }
     internal PortalEnd Exit { get; }
-    internal Quaternion Rotation =>
-        Exit.Orientation * Quaternion.AngleAxis(180f, Vector3.up) * Quaternion.Inverse(Entry.Orientation);
+    internal PortalMapping OpticalMapping => PortalMapping.Between(Entry.Center, Entry.Orientation, Exit.Center, Exit.Orientation);
+    internal Quaternion Rotation => OpticalMapping.Rotation;
 
     internal Crossing(PortalEnd entry, PortalEnd exit)
     {
@@ -18,12 +19,17 @@ internal readonly struct Crossing
         Exit = exit;
     }
 
-    internal Vector3 TransformPoint(Vector3 point) => Exit.Center + Rotation * (point - Entry.Center);
+    internal Vector3 TransformPoint(Vector3 point) => OpticalMapping.MapPoint(point);
     internal Crossing Reverse() => new(Exit, Entry);
 }
 
 internal sealed class PortalEnd
 {
+    private const float LandingStep = .17f;
+    private const int LandingRadius = 8;
+    internal const float HatchSearchDistance = LandingStep * LandingRadius;
+    private static readonly int[] LandingOffsets = Enumerable.Range(-LandingRadius, LandingRadius * 2 + 1)
+        .OrderBy(offset => Mathf.Abs(offset)).ToArray();
     internal Transform Room { get; }
     internal Transform Marker { get; }
     internal bool Upper { get; }
@@ -55,19 +61,13 @@ internal sealed class PortalEnd
             Vector3.Dot(hit.normal, ScreenUp) >= .8f;
     }
 
-    internal bool InAperture(Vector3 point)
-    {
-        Vector3 aperture = Quaternion.Inverse(Orientation) * (point - Center);
-        return Mathf.Abs(aperture.x) < Width * .5f && Mathf.Abs(aperture.y) < Height * .5f;
-    }
+    internal bool IsLandingSurface(Collider shape) => shape.transform.IsChildOf(Room) &&
+        (shape.name == Room.name + "__Floor" || shape.name == Room.name + "__Upper_Ramp" || shape.name == "Doorway support");
 
-    internal bool TryRay(Vector3 origin, Vector3 direction, float range, out float distance)
-    {
-        float facing = Vector3.Dot(direction, Normal);
-        float depth = DistanceFromPlane(origin);
-        distance = facing > .00001f ? -depth / facing : -1;
-        return distance >= 0 && distance < range && InAperture(origin + direction * distance);
-    }
+    internal bool InAperture(Vector3 point) => CargoMouth.Contains(point);
+
+    internal bool TryRay(Vector3 origin, Vector3 direction, float range, out float distance) =>
+        CargoMouth.TryRay(origin, direction, range, out distance);
 
     internal bool Straddles(Bounds bounds)
     {
@@ -83,25 +83,34 @@ internal sealed class PortalEnd
 
     internal float DistanceFromPlane(Vector3 point) => Vector3.Dot(point - Center, Normal);
 
-    internal bool NearAperture(Vector3 point)
-    {
-        Vector3 aperture = Quaternion.Inverse(Orientation) * (point - Center);
-        return Mathf.Abs(aperture.x) <= Width * .5f + .75f && Mathf.Abs(aperture.y) <= Height * .5f + .75f &&
-            Mathf.Abs(aperture.z) <= 2.5f;
-    }
+    internal bool NearAperture(Vector3 point) => CargoMouth.NearSupport(point);
 
-    internal Vector3 FindLandingCenter(Vector3 center, float height)
+    internal bool TryFindHatchLanding(Vector3 preferred, out Vector3 feet, Predicate<Vector3> eligible = null,
+        Predicate<Vector3> geometry = null)
     {
-        var up = Room.up;
-        var model = Room.Find("Model");
-        var ray = new Ray(center + up * 1.4f, -up);
-        RaycastHit[] hits = Physics.RaycastAll(ray, 4f, ~0, QueryTriggerInteraction.Ignore);
-        foreach (var hit in hits.OrderBy(hit => hit.distance))
+        feet = default;
+        Vector3 up = Room.up;
+        Vector3 floorPlane = preferred - up * Vector3.Dot(preferred - Room.position, up);
+        int mask = LayerMask.GetMask("Default");
+        foreach (var offset in LandingOffsets)
         {
-            if (hit.collider.transform.IsChildOf(model) && Vector3.Dot(hit.normal, up) > .55f)
-                return hit.point + up * (height + .035f);
+            // Ramp geometry can require a setback, along the approach direction only.
+            // Determine the lane from room geometry before testing movable obstructions.
+            Vector3 sample = floorPlane + LandingStep * offset * ScreenUp;
+            RaycastHit hit = Physics.RaycastAll(sample + up * 1.4f, -up, 4f, mask, QueryTriggerInteraction.Ignore)
+                .Where(contact => IsLandingSurface(contact.collider))
+                .OrderBy(contact => contact.distance).FirstOrDefault();
+            if (!hit.collider || Vector3.Dot(hit.normal, up) < .8f) continue;
+            Vector3 candidate = hit.point + up * .035f;
+            if (!(geometry?.Invoke(candidate) ?? CoopPortalClearance.PlayerTravelClear(candidate, candidate, up,
+                Quaternion.identity, null, null, support: IsLandingSurface, relevant: Authored))) continue;
+            if (eligible != null && !eligible(candidate)) return false;
+            feet = candidate;
+            return true;
         }
-        return center;
+        return false;
+
+        bool Authored(Collider shape) => CoopPortalClearance.AuthoredHatchGeometry(shape, Room);
     }
 }
 

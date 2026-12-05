@@ -11,7 +11,7 @@ namespace Contour4.Procedural.Catalog
             room.Floor("ground", 0, 7.5f, 0, -3.75f, 3.75f);
             room.Roof(0, 7.5f, Height, -3.75f, 3.75f);
             var door = room.Door("service-entry", "ground", Pose(0, 0, 0, -Vector3.UnitX),
-                Cargo.Hand, width: Carry, height: 2.5f);
+                Cargo.Hand, width: Carry, height: RoomOpening.HandHeight);
             room.RectangleWalls(0, 7.5f, 0, Height, -3.75f, 3.75f, west: door);
             room.Box("supplies", BlockRole.Obstacle, 5.8f, 7.25f, 0, 1.2f, -3f, 3f);
             room.Module.Landmarks.Add("hand-loot", new Vector3(5.2f, 0, 0));

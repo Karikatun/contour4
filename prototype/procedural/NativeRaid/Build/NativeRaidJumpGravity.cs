@@ -70,6 +70,7 @@ internal sealed partial class NativeRaidGravity
     private bool IsJumpBridge(Vector3 point)
     {
         foreach (var fold in raid.Folds) if (fold.TryUp(point, out _)) return true;
+        if (raid.TryQuotaBridgeUp(point, out _, bridgeOnly: true)) return true;
         foreach (var room in raid.Rooms)
         {
             if (!room.Prepared || !room.PreparedSurfaces.Contains(point)) continue;

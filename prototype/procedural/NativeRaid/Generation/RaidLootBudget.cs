@@ -40,7 +40,8 @@ namespace Contour4.NativeRaid.Runtime
         }
 
         internal static Allocation Select(IReadOnlyList<Candidate> candidates, int[] stockLimits, int ceiling,
-            int stockDollars, int[] averageDollars, int seed, bool preparedCatalog = false)
+            int stockDollars, int[] averageDollars, int seed, bool preparedCatalog = false,
+            int catalogCount = 0, int? catalogDollars = null)
         {
             int usableRooms = candidates.Where(candidate => candidate.Room >= 0 && stockLimits[candidate.Category] > 0)
                 .Select(candidate => candidate.Room).Distinct().Count();
@@ -50,14 +51,17 @@ namespace Contour4.NativeRaid.Runtime
             // The stock total item ceiling is 50. Vanilla run difficulty changes the size
             // curves and cash allowance. Compact layouts use fewer of those slots.
             float density = Mathf.Clamp(.66f + .034f * usableRooms, .66f, 1f);
-            int target = Mathf.Min(ceiling, Mathf.RoundToInt(stockLimits.Sum() * density));
+            int target = Mathf.Min(Mathf.Max(0, ceiling - catalogCount), Mathf.RoundToInt(stockLimits.Sum() * density));
             var limits = new int[stockLimits.Length];
             for (int i = 0; i < limits.Length; i++)
                 limits[i] = Mathf.Min(preparedCatalog ? stockLimits[i] : CategoryLimit(i, stockLimits[i], target), typeCount[i]);
-            int count = Mathf.Min(limits.Sum(), target);
             float cashScale = Mathf.Clamp(.90f + .025f * usableRooms, .90f, 1.15f);
             int dollars = Mathf.RoundToInt(stockDollars * cashScale / 100f) * 100;
-            var result = new Allocation(count, preparedCatalog ? Mathf.Min(dollars, stockDollars) : dollars, preparedCatalog);
+            int ordinaryDollars = preparedCatalog ? Mathf.Min(dollars, stockDollars) : dollars;
+            if (catalogDollars.HasValue)
+                ordinaryDollars = Mathf.Max(0, stockDollars - catalogDollars.Value);
+            int count = catalogDollars.HasValue && ordinaryDollars == 0 ? 0 : Mathf.Min(limits.Sum(), target);
+            var result = new Allocation(count, ordinaryDollars, preparedCatalog);
             var random = new System.Random(seed ^ 0x682C4471);
             int[] order = Enumerable.Range(0, candidates.Count).OrderBy(_ => random.Next()).ToArray();
             var selected = new bool[candidates.Count];

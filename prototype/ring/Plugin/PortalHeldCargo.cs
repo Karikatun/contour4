@@ -11,22 +11,13 @@ internal sealed class PortalHeldCargo(IReadOnlyList<NativeRaidPortal> doors, Por
     // Each side has its own threshold beyond the aperture. The mapped arrival stays
     // that far inside the exit, leaving a 16 cm gap before a deliberate return.
     private const float CrossingDepth = .08f;
-    private static readonly AccessTools.FieldRef<PhysGrabber, PhysGrabObject> HeldObject =
-        AccessTools.FieldRefAccess<PhysGrabber, PhysGrabObject>("grabbedPhysGrabObject");
     private static readonly AccessTools.FieldRef<PhysGrabber, int> GrabRevision =
         AccessTools.FieldRefAccess<PhysGrabber, int>("grabRevision");
-    private static readonly AccessTools.FieldRef<PhysGrabber, Vector3> LocalGrabPoint =
-        AccessTools.FieldRefAccess<PhysGrabber, Vector3>("localGrabPosition");
-    private static readonly AccessTools.FieldRef<PhysGrabber, Vector3> GrabForce =
-        AccessTools.FieldRefAccess<PhysGrabber, Vector3>("currentGrabForce");
-    private static readonly AccessTools.FieldRef<PhysGrabber, Vector3> GrabTorque =
-        AccessTools.FieldRefAccess<PhysGrabber, Vector3>("currentTorqueForce");
 
     private readonly HashSet<Rigidbody> moving = new();
     private Rigidbody tracked;
     private int revision;
     private Vector3 previous;
-    private NativeRaidPortal blocked;
     private NativeRaidPortal pending;
     private Vector3 pendingPoint;
     private bool eligible;
@@ -34,11 +25,9 @@ internal sealed class PortalHeldCargo(IReadOnlyList<NativeRaidPortal> doors, Por
     internal void Step(RaidAssembly raid, Rigidbody player)
     {
         PhysGrabber grabber = PhysGrabber.instance;
-        if (!player || !grabber || !grabber.isLocal || !grabber.grabbed || !grabber.physGrabPointPuller ||
-            HeldObject(grabber) is not { } item || !item || item.dead || !item.rb)
+        if (!player || !grabber || !grabber.isLocal || !PortalGrip.TryHeld(grabber, out var item))
         {
             tracked = null;
-            blocked = null;
             pending = null;
             return;
         }
@@ -51,7 +40,6 @@ internal sealed class PortalHeldCargo(IReadOnlyList<NativeRaidPortal> doors, Por
             tracked = body;
             revision = stockRevision;
             previous = raid.transform.InverseTransformPoint(center);
-            blocked = null;
             pending = null;
             eligible = PortalGrab.IsHandCargo(body);
             return;
@@ -73,10 +61,8 @@ internal sealed class PortalHeldCargo(IReadOnlyList<NativeRaidPortal> doors, Por
         }
         NativeRaidPortal route = mapped ? hold.Door.Value.Raid : null;
         Vector3 pull = grabber.physGrabPointPuller.position;
-        Vector3 grabPoint = body.transform.TransformPoint(LocalGrabPoint(grabber));
-        Vector3 target = (mapped ? route.MapPoint(pull) : pull) + center - grabPoint;
-        if (blocked != null && blocked.Entrance.InverseTransformPoint(target).z < -CrossingDepth)
-            blocked = null;
+        Vector3 target = PortalGrip.TargetCenter(body, PortalGrip.GripPoint(grabber, body),
+            mapped ? route.MapGripPoint(pull) : pull);
         if (pending != null && !CanUse(pending, route, player.worldCenterOfMass))
             pending = null;
         if (pending == null)
@@ -88,10 +74,14 @@ internal sealed class PortalHeldCargo(IReadOnlyList<NativeRaidPortal> doors, Por
         }
 
         var entry = pending;
-        var disposition = ResolvePending(entry.Entrance.InverseTransformPoint(center).z,
+        Vector3 lane = entry.Entrance.InverseTransformPoint(center);
+        var disposition = ResolvePending(lane.z,
             entry.Entrance.InverseTransformPoint(target).z);
         if (disposition == PendingDisposition.Wait)
+        {
+            pendingPoint = new Vector3(lane.x, lane.y, CrossingDepth);
             return;
+        }
         pending = null;
         if (disposition == PendingDisposition.Retreat || FindReverse(entry) is not { } exit)
             return;
@@ -102,26 +92,21 @@ internal sealed class PortalHeldCargo(IReadOnlyList<NativeRaidPortal> doors, Por
             holder: player, avatar: grabber.playerAvatar ? grabber.playerAvatar.transform : null);
         moving.Clear();
         previous = raid.transform.InverseTransformPoint(body.worldCenterOfMass);
-        if (grabber.physGrabPoint)
-            grabber.physGrabPointPosition = grabber.physGrabPoint.position =
-                body.transform.TransformPoint(LocalGrabPoint(grabber));
         if (result != CargoTraversalResult.Moved)
         {
-            blocked = entry;
+            PortalGrip.RefreshCargoGrip(grabber, body, Quaternion.identity);
+            if (result == CargoTraversalResult.Blocked)
+            {
+                // The body is still at the threshold. A shifted load or cleared
+                // obstruction must be tested again without releasing the stock grip.
+                pending = entry;
+                pendingPoint = new Vector3(lane.x, lane.y, CrossingDepth);
+            }
             return;
         }
 
-        blocked = null;
-        GrabForce(grabber) = entry.Rotation * GrabForce(grabber);
-        GrabTorque(grabber) = entry.Rotation * GrabTorque(grabber);
         NativeRaidGravity.RefreshActorFromRing(raid, body, false);
-        if (mapped)
-            hold.Clear();
-        else
-        {
-            hold.Begin(grabber, item, new PortalGrab.GrabCrossing(entry));
-            hold.Remap(grabber, retainExpiredRoute: true);
-        }
+        hold.CargoCrossed(grabber, item, new PortalGrab.GrabCrossing(entry));
     }
 
     internal enum PendingDisposition { Retreat, Wait, Traverse }
@@ -132,32 +117,24 @@ internal sealed class PortalHeldCargo(IReadOnlyList<NativeRaidPortal> doors, Por
 
     private NativeRaidPortal FindCrossing(Vector3 player, Vector3 start, Vector3 end, NativeRaidPortal route, out float fraction)
     {
-        NativeRaidPortal entry = null;
-        fraction = float.PositiveInfinity;
-        foreach (var portal in doors)
-        {
-            if (!CanUse(portal, route, player) ||
-                !Mouth(portal, CrossingDepth).CrossingFraction(start, end, out float t) || t >= fraction)
-                continue;
-            entry = portal;
-            fraction = t;
-        }
+        PortalCargoDoor.TryFirstCrossing(doors, start, end, static portal => Mouth(portal, CrossingDepth),
+            out var entry, out fraction, portal => CanUse(portal, route, player));
         return entry;
     }
 
     private bool CanUse(NativeRaidPortal portal, NativeRaidPortal route, Vector3 player) =>
-        portal.Entrance && portal.Exit && portal != blocked && (route == null ?
+        portal.Entrance && portal.Exit && (route == null ?
             portal.Entrance.InverseTransformPoint(player).z < 0f :
-            portal.Entrance == route.Exit && portal.Exit == route.Entrance);
+            portal.Reverses(route));
 
     private NativeRaidPortal FindReverse(NativeRaidPortal entry)
     {
         foreach (var portal in doors)
-            if (portal.Entrance == entry.Exit && portal.Exit == entry.Entrance)
+            if (portal.Reverses(entry))
                 return portal;
         return null;
     }
 
     private static CargoMouth Mouth(NativeRaidPortal portal, float depth) =>
-        new(portal.Entrance.position, portal.Entrance.rotation, portal.HalfWidth, portal.HalfHeight, depth);
+        CargoMouth.ForPortal(portal, depth);
 }

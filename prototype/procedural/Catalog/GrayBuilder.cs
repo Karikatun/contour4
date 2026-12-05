@@ -9,9 +9,9 @@ namespace Contour4.Procedural.Catalog
     {
         public static readonly ModulePose Level = new ModulePose(Vector3.Zero, Vector3.UnitX, Vector3.UnitY);
         public const float Skirt = .25f;
-        public const float Height = 4;
-        public const float Wide = 4.5f;
-        public const float Carry = 1.5f;
+        public const float Height = RoomOpening.CartHeight;
+        public const float Wide = RoomOpening.CartWidth;
+        public const float Carry = RoomOpening.HandWidth;
         public GrayModule Module { get; }
 
         public GrayBuilder(string id, float width, float length, int difficulty = 0)

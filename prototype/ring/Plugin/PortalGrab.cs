@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection.Emit;
+using Contour4.NativeRaid;
 using Contour4.NativeRaid.Runtime;
 using HarmonyLib;
 using UnityEngine;
@@ -16,6 +17,7 @@ internal static class PortalGrab
     private static GrabCrossing? rayCrossing;
     private static Rigidbody rayBody;
     private static Vector3 rayOrigin;
+    private static RaycastHit rayHit;
     private static GrabContext rayRaid;
     private static readonly AccessTools.FieldRef<PhysGrabber, Vector3> CameraForward =
         AccessTools.FieldRefAccess<PhysGrabber, Vector3>("cameraRelativeGrabbedForward");
@@ -62,6 +64,7 @@ internal static class PortalGrab
             rayOwner = null;
             rayCrossing = null;
             rayBody = null;
+            rayHit = default;
             rayRaid = null;
         }
     }
@@ -94,7 +97,13 @@ internal static class PortalGrab
 
             if (crossing.Raid != null && rayRaid != null && rayRaid == ProceduralPortalPresentation.Grab && IsCurrentRaid(rayRaid))
             {
-                PreserveFarSideOrientation(__instance, ___grabbedPhysGrabObject, crossing);
+                if (rayRaid.Coop)
+                {
+                    if (CoopPortalCargo.BeginFarHold(__instance, ___grabbedPhysGrabObject, crossing.Raid, rayHit))
+                        PreserveFarSideOrientation(__instance, ___grabbedPhysGrabObject, crossing.Rotation);
+                    return;
+                }
+                PreserveFarSideOrientation(__instance, ___grabbedPhysGrabObject, crossing.Rotation);
                 rayRaid.Hold.Begin(__instance, ___grabbedPhysGrabObject, crossing);
                 rayRaid.Hold.Remap(__instance, retainExpiredRoute: true);
             }
@@ -103,13 +112,13 @@ internal static class PortalGrab
         }
     }
 
-    private static void PreserveFarSideOrientation(PhysGrabber grabber, PhysGrabObject item, GrabCrossing crossing)
+    internal static void PreserveFarSideOrientation(PhysGrabber grabber, PhysGrabObject item, Quaternion rotation)
     {
         Transform camera = grabber.playerAvatar && grabber.playerAvatar.localCamera ?
             grabber.playerAvatar.localCamera.GetOverrideTransform() : null;
         if (!camera)
             return;
-        Quaternion relative = Quaternion.Inverse(crossing.Rotation * camera.rotation *
+        Quaternion relative = Quaternion.Inverse(rotation * camera.rotation *
             GamepadRotation(grabber) * PhysicsRotation(grabber)) * item.rb.rotation;
         CameraForward(grabber) = relative * Vector3.forward;
         CameraUp(grabber) = relative * Vector3.up;
@@ -124,28 +133,59 @@ internal static class PortalGrab
             var direction = AccessTools.Method(typeof(Transform), nameof(Transform.TransformDirection), new[] { typeof(Vector3) });
             var up = AccessTools.PropertyGetter(typeof(Transform), nameof(Transform.up));
             var right = AccessTools.PropertyGetter(typeof(Transform), nameof(Transform.right));
-            var map = AccessTools.Method(typeof(MappedHandForce), nameof(MapCameraDirection));
+            var mapStock = AccessTools.Method(typeof(MappedHandForce), nameof(MapCameraDirectionFromItem));
+            var mapHand = AccessTools.Method(typeof(MappedHandForce), nameof(MapCameraDirection));
+            bool coop = NativeRaidFeature.SupportsCoopGame;
+            var pull = AccessTools.Field(typeof(PhysGrabber), nameof(PhysGrabber.physGrabPointPullerPosition));
+            var mapPull = AccessTools.Method(typeof(CoopPortalCargo), nameof(CoopPortalCargo.MapPull));
             int replaced = 0;
+            int pullers = 0;
+            CodeInstruction previous = null, holderLoad = null;
             foreach (var instruction in instructions)
             {
+                if (coop && instruction.LoadsField(pull))
+                {
+                    if (previous?.operand is not LocalBuilder holder || holder.LocalType != typeof(PhysGrabber) ||
+                        previous.opcode != OpCodes.Ldloc && previous.opcode != OpCodes.Ldloc_S)
+                        throw new InvalidOperationException("Contour-4 could not identify the native grip owner.");
+                    holderLoad = previous;
+                    var duplicate = new CodeInstruction(OpCodes.Dup);
+                    instruction.MoveLabelsTo(duplicate);
+                    yield return duplicate;
+                    yield return instruction;
+                    yield return new CodeInstruction(OpCodes.Call, mapPull);
+                    pullers++;
+                    previous = instruction;
+                    continue;
+                }
                 yield return instruction;
+                previous = instruction;
                 if (!instruction.Calls(direction) && !instruction.Calls(up) && !instruction.Calls(right))
                     continue;
                 // These are the stock spring's two camera offsets and its target orientation.
-                yield return new CodeInstruction(OpCodes.Ldarg_0);
-                yield return new CodeInstruction(OpCodes.Call, map);
+                if (coop && holderLoad == null)
+                    throw new InvalidOperationException("Contour-4 found a grip direction before its owner.");
+                yield return coop ? new CodeInstruction(holderLoad.opcode, holderLoad.operand) : new CodeInstruction(OpCodes.Ldarg_0);
+                yield return new CodeInstruction(OpCodes.Call, coop ? mapHand : mapStock);
                 replaced++;
             }
-            if (replaced != 4)
-                throw new InvalidOperationException("Contour-4 could not locate the four native grab directions.");
+            if (replaced != 4 || coop && pullers != 1)
+                throw new InvalidOperationException("Contour-4 could not locate the native grab target and directions.");
         }
 
-        private static Vector3 MapCameraDirection(Vector3 direction, PhysGrabObject item)
+        private static Vector3 MapCameraDirectionFromItem(Vector3 direction, PhysGrabObject item)
         {
-            var hold = ProceduralPortalPresentation.Grab?.Hold;
-            return hold != null && hold.Held == item && !hold.Expired &&
-                hold.Door is GrabCrossing crossing && crossing.Entry && crossing.Exit &&
-                hold.IsHeldBy(PhysGrabber.instance) ? crossing.Rotation * direction : direction;
+            var hand = PhysGrabber.instance;
+            return LocalHold(hand) is { } hold && hold.Held == item &&
+                hold.Door is GrabCrossing crossing && crossing.Entry && crossing.Exit ? crossing.Rotation * direction : direction;
+        }
+
+        private static Vector3 MapCameraDirection(Vector3 direction, PhysGrabber hand)
+        {
+            Quaternion rotation = CoopPortalCargo.HoldRotation(hand);
+            if (rotation != Quaternion.identity) return rotation * direction;
+            return LocalHold(hand)?.Door is GrabCrossing crossing && crossing.Entry && crossing.Exit
+                ? crossing.Rotation * direction : direction;
         }
     }
 
@@ -163,7 +203,9 @@ internal static class PortalGrab
         if (!Trace(origin, direction, out hit, range, mask, triggers, ring, raid, out var crossing, out var pullOrigin))
             return false;
 
-        if (crossing is GrabCrossing mapped && mapped.Raid != null && !IsHandCargo(hit.rigidbody))
+        if (crossing?.Raid is { } mapped &&
+            (!hit.rigidbody || !hit.rigidbody.TryGetComponent<PhysGrabObject>(out var item) ||
+                !(raid.Coop ? CoopPortalCargo.FarHoldAllowed(item, mapped) : PortalCargoDoor.CanGuide(item, mapped.IsFloorAlignedDoor))))
         {
             hit = default;
             return false;
@@ -175,14 +217,13 @@ internal static class PortalGrab
             rayCrossing = crossing;
             rayBody = hit.rigidbody;
             rayOrigin = pullOrigin;
+            rayHit = hit;
             rayRaid = raid;
         }
         return true;
     }
 
-    internal static bool IsHandCargo(Rigidbody body) =>
-        body && !body.isKinematic && body.detectCollisions && body.TryGetComponent(out PhysGrabObject item) &&
-        !item.dead && !item.GetComponentInChildren<PhysGrabCart>() && !item.GetComponent<Joint>();
+    internal static bool IsHandCargo(Rigidbody body) => PortalCargoDoor.IsHandCargo(body);
 
     private static GrabContext CurrentRaid()
     {
@@ -195,7 +236,7 @@ internal static class PortalGrab
         if (raid == null || !raid.Module || !raid.Module.isActiveAndEnabled)
             return false;
         var generator = LevelGenerator.Instance;
-        return Contour4.IsProceduralRaid(generator) && generator.LevelParent &&
+        return generator && generator.Level && NativeRaidFeature.IsActiveRaidLevel(generator.Level) && generator.LevelParent &&
             raid.Module.transform.IsChildOf(generator.LevelParent.transform);
     }
 
@@ -258,6 +299,24 @@ internal static class PortalGrab
                 Consider(new GrabCrossing(raid.Doors[index]));
 
         bool local = Physics.Raycast(origin, direction, out hit, reach, mask, triggers);
+        if (raid?.Coop == true)
+        {
+            NativeRaidPortal exposedDoor = null;
+            float free = local ? hit.distance : reach;
+            foreach (var door in raid.Doors)
+                if ((eyeDoor == null || eyeDoor.Value.Exit == door.Entrance) &&
+                    CoopPortalStopContact.ExposedHit(door, origin, direction, free, mask, out var candidate))
+                {
+                    hit = candidate;
+                    free = hit.distance;
+                    exposedDoor = door;
+                }
+            if (exposedDoor != null)
+            {
+                mapped = ResolveGrabSide(eyeDoor, new GrabCrossing(exposedDoor));
+                return true;
+            }
+        }
         if (ring && eyeDoor?.Raid == null && ring.TryHitExposedForGrab(origin, direction, local ? hit.distance : reach, mask, triggers,
             out var exposed, out var exposedCrossing))
         {
@@ -273,18 +332,9 @@ internal static class PortalGrab
             (previous.Raid != null || crossing.Raid != null))
             return false;
 
-        Vector3 remoteOrigin = crossing.MapPoint(origin + direction * reach);
-        Vector3 remoteDirection = crossing.Rotation * direction;
-        // A stock ray ignores shapes enclosing its origin. At the artificial segment start
-        // a convex obstruction spanning the exit still blocks the beam.
-        foreach (var collider in Physics.OverlapSphere(remoteOrigin, .001f, mask, triggers))
-            if (collider is BoxCollider or SphereCollider or CapsuleCollider or MeshCollider { convex: true } &&
-                (collider.ClosestPoint(remoteOrigin) - remoteOrigin).sqrMagnitude < 1e-10f)
-                return false;
-        if (!Physics.Raycast(remoteOrigin, remoteDirection, out hit, range - reach, mask, triggers))
+        if (!PortalGrip.TryRayDestination(crossing.OpticalMapping, origin, direction, reach, range, mask, triggers, out hit))
             return false;
 
-        hit.distance += reach;
         mapped = ResolveGrabSide(eyeDoor, crossing);
         return true;
     }
@@ -299,7 +349,47 @@ internal static class PortalGrab
     }
 
     private static GrabCrossing? ResolveGrabSide(GrabCrossing? eyeDoor, GrabCrossing hitDoor) =>
-        eyeDoor is GrabCrossing eye && eye.Exit == hitDoor.Entry ? null : hitDoor;
+        eyeDoor is GrabCrossing eye && eye.Reverses(hitDoor) ? null : hitDoor;
+
+    private static MappedHold LocalHold(PhysGrabber hand)
+    {
+        var raid = CurrentRaid()?.Hold;
+        if (raid != null && !raid.Expired && raid.IsHeldBy(hand)) return raid;
+        var ring = RingRuntime.Active;
+        return ring && ring.MappedGrab.IsHeldBy(hand) ? ring.MappedGrab : null;
+    }
+
+    [HarmonyPatch(typeof(PhysGrabber), "PhysGrabLogic")]
+    private static class MappedGrabRange
+    {
+        private static void Prefix(PhysGrabber __instance)
+        {
+            if (!__instance.isLocal || LocalHold(__instance) is not { } hold ||
+                hold.Door?.Ring is Crossing crossing && crossing.Exit.Upper ||
+                !hold.Remap(__instance, retainExpiredRoute: hold.Door?.Raid != null)) return;
+
+            // Stock spends this frame's delta before checking the unmapped distance.
+            __instance.OverrideAlwaysGrabbable(Time.deltaTime + PortalGrip.RangeGrace);
+        }
+    }
+
+    [HarmonyPatch(typeof(PhysGrabCart), "CartSteer")]
+    private static class ProceduralCartSteering
+    {
+        private static bool Prefix(PhysGrabCart __instance)
+        {
+            var hand = PhysGrabber.instance;
+            var hold = CurrentRaid()?.Hold;
+            if (hold?.Door?.Raid is not { IsFloorAlignedDoor: true } route || hold.Expired ||
+                !hold.IsHeldBy(hand) || !__instance.cartGrabPoint || !hand.physGrabPointPuller ||
+                PortalCargoDoor.CartFor(hold.Held) != __instance) return true;
+
+            Vector3? holder = hand.playerAvatar ? route.MapGripPoint(hand.playerAvatar.transform.position) : null;
+            PortalGrip.SteerCart(__instance, hold.Held.rb, hand, route.ExitFloor.Up,
+                route.MapGripPoint(hand.physGrabPointPuller.position), holder);
+            return false;
+        }
+    }
 
     internal readonly struct GrabCrossing
     {
@@ -307,56 +397,65 @@ internal static class PortalGrab
         internal NativeRaidPortal Raid { get; }
         internal Transform Entry => Ring is Crossing ring ? ring.Entry.Marker : Raid.Entrance;
         internal Transform Exit => Ring is Crossing ring ? ring.Exit.Marker : Raid.Exit;
-        internal Vector3 Center => Ring is Crossing ring ? ring.Entry.Center : Raid.Entrance.position;
-        internal Quaternion Rotation => Ring is Crossing ring ? ring.Rotation : Raid.Rotation;
+        internal PortalMapping OpticalMapping => Ring is Crossing ring ? ring.OpticalMapping : Raid.OpticalMapping;
+        internal Vector3 Center => OpticalMapping.Source;
+        internal Quaternion Rotation => OpticalMapping.Rotation;
 
         internal GrabCrossing(Crossing ring) { Ring = ring; Raid = null; }
         internal GrabCrossing(NativeRaidPortal raid) { Ring = null; Raid = raid; }
 
-        internal Vector3 MapPoint(Vector3 point) => Ring is Crossing ring ? ring.TransformPoint(point) : Raid.MapPoint(point);
+        internal Vector3 MapPoint(Vector3 point) => OpticalMapping.MapPoint(point);
+        internal Vector3 MapGripPoint(Vector3 point) => Raid != null ? Raid.MapGripPoint(point) : MapPoint(point);
+        internal bool Reverses(GrabCrossing other) => PortalGrip.AreOpposite(Entry, Exit, other.Entry, other.Exit);
 
         internal bool TryRay(Vector3 origin, Vector3 direction, float range, out float distance)
         {
             if (Ring is Crossing ring)
                 return ring.Entry.TryRay(origin, direction, range, out distance);
 
-            Transform entrance = Raid.Entrance;
-            float depth = Vector3.Dot(origin - entrance.position, entrance.forward);
-            float facing = Vector3.Dot(direction, entrance.forward);
-            distance = facing > .00001f ? -depth / facing : -1f;
-            if (distance < 0f || distance >= range)
-                return false;
-
-            Vector3 aperture = entrance.InverseTransformPoint(origin + direction * distance);
-            return Mathf.Abs(aperture.x) < Raid.HalfWidth && Mathf.Abs(aperture.y) < Raid.HalfHeight;
+            return CargoMouth.ForPortal(Raid, 0f).TryRay(origin, direction, range, out distance);
         }
     }
 
     internal sealed class MappedHold
     {
-        private static readonly AccessTools.FieldRef<PhysGrabber, PhysGrabObject> HeldObject =
-            AccessTools.FieldRefAccess<PhysGrabber, PhysGrabObject>("grabbedPhysGrabObject");
+        private static readonly AccessTools.FieldRef<PhysGrabber, int> GrabRevision =
+            AccessTools.FieldRefAccess<PhysGrabber, int>("grabRevision");
 
         private PhysGrabber owner;
         private bool mapped;
+        private int revision;
         internal PhysGrabObject Held { get; private set; }
         internal GrabCrossing? Door { get; private set; }
         internal bool Expired { get; private set; }
 
         internal void Begin(PhysGrabber grabber, PhysGrabObject held, GrabCrossing crossing)
         {
-            if (owner != grabber)
+            if (owner != grabber || Held != held || revision != GrabRevision(grabber))
                 Clear();
             owner = grabber;
             Held = held;
+            revision = GrabRevision(grabber);
             Door = crossing;
             mapped = false;
             Expired = false;
-            grabber.OverrideAlwaysGrabbable(.10f);
+            grabber.OverrideAlwaysGrabbable(PortalGrip.RangeGrace);
         }
 
         internal bool IsHeldBy(PhysGrabber grabber) =>
-            owner && owner == grabber && owner.grabbed && Held && Held.rb && HeldObject(owner) == Held;
+            owner && owner == grabber && GrabRevision(owner) == revision && PortalGrip.TryHeld(owner, out var held) && held == Held;
+
+        internal void CargoCrossed(PhysGrabber grabber, PhysGrabObject item, GrabCrossing crossing)
+        {
+            PortalGrip.RefreshCargoGrip(grabber, item.rb, crossing.Rotation);
+            if (IsHeldBy(grabber) && Door is GrabCrossing previous && previous.Reverses(crossing))
+                Clear();
+            else
+            {
+                Begin(grabber, item, crossing);
+                Remap(grabber, retainExpiredRoute: crossing.Raid != null);
+            }
+        }
 
         internal bool Remap(PhysGrabber grabber, bool retainExpiredRoute = false)
         {
@@ -375,7 +474,7 @@ internal static class PortalGrab
                 return false;
 
             Vector3 playerCenter = player.rb.worldCenterOfMass;
-            Vector3 virtualPlayer = crossing.MapPoint(playerCenter);
+            Vector3 virtualPlayer = crossing.MapGripPoint(playerCenter);
             if (Vector3.Distance(playerCenter, crossing.Center) > grabber.grabReleaseDistance ||
                 Vector3.Distance(Held.rb.worldCenterOfMass, virtualPlayer) > grabber.grabReleaseDistance)
             {
@@ -391,8 +490,8 @@ internal static class PortalGrab
             }
 
             // Keep the native transform in the controller frame.
-            grabber.physGrabPointPullerPosition = crossing.MapPoint(grabber.physGrabPointPuller.position);
-            grabber.OverrideAlwaysGrabbable(.10f);
+            grabber.physGrabPointPullerPosition = crossing.MapGripPoint(grabber.physGrabPointPuller.position);
+            grabber.OverrideAlwaysGrabbable(PortalGrip.RangeGrace);
             mapped = true;
             return true;
         }

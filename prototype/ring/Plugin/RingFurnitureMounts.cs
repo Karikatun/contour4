@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Contour4.NativeRaid;
+using Contour4.NativeRaid.Runtime;
 using UnityEngine;
 
 namespace SpaceJourney;
@@ -11,15 +12,16 @@ internal sealed class RingFurnitureMounts
     private const string AnchorName = "V6 room-local joint anchor";
     private readonly HashSet<Rigidbody> fronts = new();
     private readonly List<Rigidbody> rebaseBodies = new();
+    private IReadOnlyList<CabinetFront> cabinets;
 
     internal IReadOnlyList<Rigidbody> RebaseBodies => rebaseBodies;
 
     internal bool OwnsFront(Rigidbody body) => fronts.Contains(body);
 
-    internal void Bind(IEnumerable<Transform> rooms)
+    internal IReadOnlyList<CabinetFront> Bind(IEnumerable<Transform> rooms, bool managedByRaid = false)
     {
-        if (fronts.Count != 0) return;
-        var bindings = new List<(Rigidbody Body, Rigidbody Anchor, Collider[] Parts)>();
+        if (cabinets != null) return cabinets;
+        var bindings = new List<(CabinetFront Front, Rigidbody Anchor)>();
         foreach (var room in rooms)
         {
             var anchorNode = room.Find(AnchorName);
@@ -39,23 +41,35 @@ internal sealed class RingFurnitureMounts
                     .Where(collider => collider.attachedRigidbody == body).ToArray();
                 if (parts.Length < 2 || parts.Any(part => part is not BoxCollider || part.isTrigger || !part.enabled))
                     throw new InvalidOperationException($"{joint.name}: expected solid Ring furniture panels and grip.");
-                bindings.Add((body, anchor, parts));
+                string id = $"test-ring/{room.name}/{FrontPath(room, body.transform)}";
+                bindings.Add((new CabinetFront(id, body, parts, joint is HingeJoint), anchor));
             }
 
             if (!bindings.Any(binding => binding.Anchor == anchor))
                 throw new InvalidOperationException($"{room.name}: Ring furniture anchor has no fronts.");
         }
 
-        if (bindings.Select(binding => binding.Body).Distinct().Count() != bindings.Count)
-            throw new InvalidOperationException("A Ring furniture front has more than one joint to its anchor.");
+        if (bindings.Select(binding => binding.Front.Body).Distinct().Count() != bindings.Count ||
+            bindings.Select(binding => binding.Front.Id).Distinct(StringComparer.Ordinal).Count() != bindings.Count)
+            throw new InvalidOperationException("A Ring furniture front has duplicate joints or identity.");
 
-        foreach (var binding in bindings)
+        cabinets = bindings.Select(binding => binding.Front).ToArray();
+        foreach (var front in cabinets)
         {
-            NativeRaidCabinetGrab.Install(binding.Body, binding.Parts);
-            fronts.Add(binding.Body);
+            if (!managedByRaid) NativeRaidCabinetGrab.Install(front);
+            fronts.Add(front.Body);
         }
         rebaseBodies.AddRange(bindings.Select(binding => binding.Anchor).Distinct());
         rebaseBodies.AddRange(fronts);
+        return cabinets;
+    }
+
+    private static string FrontPath(Transform room, Transform front)
+    {
+        var parts = new Stack<string>();
+        for (var node = front; node != room; node = node.parent)
+            parts.Push(node.name + "[" + node.GetSiblingIndex() + "]");
+        return string.Join("/", parts);
     }
 
     internal bool ReleaseHeld()
@@ -67,4 +81,9 @@ internal sealed class RingFurnitureMounts
         grabber.ReleaseObject(-1);
         return true;
     }
+}
+
+internal sealed partial class RingRuntime
+{
+    internal IReadOnlyList<CabinetFront> BindFurnitureForRaid() => furniture.Bind(rooms, managedByRaid: true);
 }

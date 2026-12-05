@@ -6,148 +6,74 @@ namespace Contour4.NativeRaid.Runtime
 {
     internal sealed class RaidQuotaRotaryCabin : MonoBehaviour
     {
-        internal const float HalfWidth = 2.2f;
-        internal const float HalfHeight = 1.65f;
-        internal const float HalfLength = 3.1f;
-        internal const float Shell = .16f;
         internal const float Duration = 2.8f;
-        private const float GateClearance = .25f;
         private const float LossDepth = 30f;
         private const float MaxContinuousStep = 6f;
-        private static readonly Vector3 CageHalfSize = new Vector3(HalfWidth, HalfHeight, HalfLength);
+        private const float HalfLength = RaidQuotaRotaryRoom.DeckHalfLength;
+        private const float HalfWidth = RaidQuotaRotaryRoom.DeckHalfWidth;
+        private const float FloorDepth = RaidQuotaRotaryRoom.DeckFloorDepth;
+        private const float FloorTolerance = .12f;
+        private const float Headroom = 3.8f;
+        private const float DockSampleReach = 1.2f;
+        private static readonly Vector3 CabinContactCenter = Vector3.up * (-FloorDepth + (Headroom - FloorTolerance) / 2f);
+        private static readonly Vector3 CabinContactExtents = new Vector3(HalfWidth, (Headroom + FloorTolerance) / 2f, HalfLength);
+        internal enum Field { Near, Cabin, Far }
         private readonly HashSet<Rigidbody> passengers = new();
         private readonly List<PassengerPose> poses = new();
         private readonly Dictionary<Rigidbody, (Vector3 Point, bool Detached)> traversals = new();
         private readonly List<Rigidbody> inactiveTraversals = new();
         private Collider[] cageContacts = new Collider[32];
-        private Transform rotor, farDock;
-        private GameObject nearGate, farGate;
-        private Material shutterGlass;
-        private Bounds farField, roomField;
-        private Rigidbody rider;
-        private float travel, turnDegrees, interruptedTurn;
-        private bool atFar, turning, returning, recalling;
+        private Transform rotor, nearDock, farDock;
+        private Bounds farField, farShaftField, roomField;
+        private float travel, turnDegrees, angle;
+        private bool atFar, turning;
 
         internal Transform Rotor => rotor;
         internal bool IsTurning => turning;
-        internal bool NearOpen => !nearGate.activeSelf;
-        internal bool FarOpen => !farGate.activeSelf;
+        internal bool AtFar => atFar;
         internal IEnumerable<Rigidbody> Passengers => passengers;
-        internal Transform DockFrame(bool far) => far ? farDock : nearGate.transform.parent;
+        internal Transform DockFrame(bool far) => far ? farDock : nearDock;
 
-        // Floor centers are coplanar with the cabin deck at the two docking planes.
-        // The supplied far gravity bounds are measured from its floor center in the dock frame.
+        // The fixed landing frames use the landing floor, below the end of each ramp.
         internal static Pose Doorway(Vector3 center, Quaternion nearRotation, bool far, float turnDegrees)
         {
             Quaternion rotation = nearRotation * Quaternion.AngleAxis(far ? turnDegrees : 0f, Vector3.forward);
-            Vector3 position = center + rotation * new Vector3(0, -HalfHeight, far ? HalfLength : -HalfLength);
+            float z = far ? RaidQuotaRotaryRoom.DockHalfLength : -RaidQuotaRotaryRoom.DockHalfLength;
+            Vector3 position = center + rotation * new Vector3(0, -RaidQuotaRotaryRoom.Center.y, z);
             return new Pose(position, rotation);
         }
 
         internal static RaidQuotaRotaryCabin Create(Transform room, Vector3 center, Quaternion nearRotation,
-            Bounds farField, int layer, Material frame, Material gate, float turnDegrees, Bounds roomField)
+            Bounds farField, float turnDegrees, Bounds roomField, Bounds farShaftField)
         {
             var anchor = RaidAssembly.Child(room, "Quota rotary transfer chamber");
             anchor.SetLocalPositionAndRotation(center, nearRotation);
             var cabin = anchor.gameObject.AddComponent<RaidQuotaRotaryCabin>();
             cabin.turnDegrees = turnDegrees;
             cabin.farField = farField;
+            cabin.farShaftField = farShaftField;
             cabin.roomField = roomField;
             cabin.rotor = RaidAssembly.Child(anchor, "Rotating cabin");
-            cabin.farDock = RaidAssembly.Child(anchor, "Far landing frame");
-            Pose end = Doorway(Vector3.zero, Quaternion.identity, true, turnDegrees);
-            cabin.farDock.SetLocalPositionAndRotation(end.position, end.rotation);
-
-            Transform rotor = cabin.rotor;
-            Vector3 deckSize = new Vector3(2 * (HalfWidth + Shell), Shell, 2 * HalfLength);
-            Box(rotor, "Cabin deck", Vector3.down * (HalfHeight + Shell / 2), deckSize, layer, frame);
-            // Actual open frames: perimeter and one centered cross on each exposed face.
-            foreach (int side in new[] { -1, 1 })
-            {
-                float x = side * (HalfWidth + Shell / 2);
-                foreach (float y in new[] { -HalfHeight - Shell / 2, 0f, HalfHeight })
-                    Box(rotor, "Side horizontal frame", new Vector3(x, y, 0),
-                        new Vector3(Shell, Shell, 2 * HalfLength), layer, frame);
-                foreach (float z in new[] { -HalfLength + Shell / 2, 0f, HalfLength - Shell / 2 })
-                    Box(rotor, "Side vertical frame", new Vector3(x, 0, z),
-                        new Vector3(Shell, 2 * HalfHeight, Shell), layer, frame);
-            }
-            foreach (float x in new[] { -HalfWidth, 0f, HalfWidth })
-                Box(rotor, "Roof longitudinal frame", new Vector3(x, HalfHeight + Shell / 2, 0),
-                    new Vector3(Shell, Shell, 2 * HalfLength), layer, frame);
-            foreach (float z in new[] { -HalfLength + Shell / 2, 0f, HalfLength - Shell / 2 })
-                Box(rotor, "Roof transverse frame", new Vector3(0, HalfHeight + Shell / 2, z),
-                    new Vector3(2 * HalfWidth, Shell, Shell), layer, frame);
-            Shader standard = Shader.Find("Standard");
-            if (standard) cabin.shutterGlass = RaidSightStrips.Glazing(standard, "Contour-4 rotary shutter glazing",
-                new Color(.32f, .48f, .53f, .085f));
-            cabin.nearGate = cabin.Gate("Near bulkhead", false, layer, gate);
-            cabin.farGate = cabin.Gate("Far bulkhead", true, layer, gate);
-            cabin.SetGates();
+            cabin.nearDock = Dock(false);
+            cabin.farDock = Dock(true);
             return cabin;
-        }
 
-        private GameObject Gate(string name, bool far, int layer, Material material)
-        {
-            Pose pose = Doorway(Vector3.zero, Quaternion.identity, far, turnDegrees);
-            var mount = RaidAssembly.Child(transform, name);
-            mount.SetLocalPositionAndRotation(pose.position, pose.rotation);
-            // Keep a solid interlock across the swept aperture and a clear view between docks.
-            float radius = Mathf.Sqrt(HalfWidth * HalfWidth + HalfHeight * HalfHeight) + .08f;
-            var shutter = Box(mount, "Interlocked shutter", new Vector3(0, HalfHeight, far ? Shell / 2 : -Shell / 2),
-                new Vector3(2 * radius, 2 * radius, Shell), layer, material);
-            shutter.GetComponent<Renderer>().enabled = false;
-            const float view = HalfHeight - .06f;
-            foreach (int sign in new[] { -1, 1 })
+            Transform Dock(bool far)
             {
-                Box(mount, "Shutter jamb", new Vector3(sign * (radius + view) / 2, HalfHeight, shutter.transform.localPosition.z),
-                    new Vector3(radius - view, 2 * radius, Shell), layer, material, false).transform.SetParent(shutter.transform, true);
-                Box(mount, "Shutter crosspiece", new Vector3(0, HalfHeight + sign * (radius + view) / 2, shutter.transform.localPosition.z),
-                    new Vector3(2 * view, radius - view, Shell), layer, material, false).transform.SetParent(shutter.transform, true);
+                var frame = RaidAssembly.Child(anchor, far ? "Far landing frame" : "Near landing frame");
+                var pose = Doorway(Vector3.zero, Quaternion.identity, far, turnDegrees);
+                frame.SetLocalPositionAndRotation(pose.position, pose.rotation);
+                return frame;
             }
-            if (shutterGlass)
-            {
-                var pane = Box(mount, "Shutter glass", shutter.transform.localPosition,
-                    new Vector3(2 * view, 2 * view, .018f), layer, shutterGlass, false);
-                pane.transform.SetParent(shutter.transform, true);
-                pane.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            }
-            return shutter;
         }
 
-        private void OnDestroy()
-        {
-            if (!shutterGlass) return;
-            if (Application.isPlaying) Destroy(shutterGlass);
-            else DestroyImmediate(shutterGlass);
-        }
+        internal bool CanBoard(Vector3 feet) => !turning && ContainsCabin(feet);
 
-        private static GameObject Box(Transform parent, string name, Vector3 center, Vector3 size, int layer,
-            Material material, bool solid = true)
-        {
-            var box = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            box.name = name;
-            box.layer = layer;
-            box.transform.SetParent(parent, false);
-            box.transform.localPosition = center;
-            box.transform.localScale = size;
-            if (material) box.GetComponent<Renderer>().sharedMaterial = material;
-            box.GetComponent<BoxCollider>().enabled = solid;
-            return box;
-        }
-
-        internal bool CanBoard(Vector3 feet)
-        {
-            if (turning) return false;
-            Vector3 point = rotor.InverseTransformPoint(feet);
-            return Mathf.Abs(point.x) <= HalfWidth - .35f && Mathf.Abs(point.z) <= HalfLength - .95f &&
-                point.y >= -HalfHeight - .10f && point.y <= .25f;
-        }
-
-        internal bool TryBegin(Rigidbody player, Rigidbody held, Func<Rigidbody, bool> eligible)
+        internal bool TryBegin(Rigidbody player, Func<Rigidbody, bool> eligible)
         {
             if (!player || !CanBoard(player.position)) return false;
-            return Depart(player, held, eligible, recall: false);
+            Begin(eligible);
+            return true;
         }
 
         internal bool CanCall(bool far, Vector3 feet)
@@ -155,63 +81,57 @@ namespace Contour4.NativeRaid.Runtime
             if (turning || atFar == far) return false;
             Vector3 local = DockFrame(far).InverseTransformPoint(feet);
             return Mathf.Abs(local.x) <= 4.75f && local.y >= -.12f && local.y <= 1.0f &&
-                (far ? local.z >= 2.35f && local.z <= 5.5f : local.z >= -4f && local.z <= -.75f);
+                (far ? local.z >= .12f && local.z <= 5.5f : local.z >= -4f && local.z <= -.12f);
         }
 
         internal bool TryCall(Rigidbody player, bool far, Func<Rigidbody, bool> eligible)
         {
-            if (!player || !CanCall(far, player.position) || !GateClear(far, player, eligible)) return false;
-            return Depart(player, null, eligible, recall: true);
+            if (!player || !CanCall(far, player.position)) return false;
+            Begin(eligible);
+            return true;
         }
 
-        private bool Depart(Rigidbody player, Rigidbody held, Func<Rigidbody, bool> eligible, bool recall)
+        internal bool CanStartSharedTrip(Vector3 feet, bool? destination) =>
+            destination is bool far ? CanCall(far, feet) : CanBoard(feet);
+
+        internal Quaternion RigidTurn(float degrees) => Quaternion.AngleAxis(degrees, transform.forward);
+
+        internal void SetSharedTrip(bool fromFar, float progress, Action<Vector3, float> movePassengers)
+        {
+            turning = progress < 1f;
+            atFar = turning ? fromFar : !fromFar;
+            float turn = Mathf.SmoothStep(0f, 1f, progress);
+            float target = turnDegrees * (fromFar ? 1f - turn : turn);
+            movePassengers?.Invoke(transform.position, target - angle);
+            SetAngle(target);
+            Physics.SyncTransforms();
+        }
+
+        private void Begin(Func<Rigidbody, bool> eligible)
         {
             passengers.Clear();
-            // The shutters close only on clear thresholds. A hand-held object must be aboard.
-            if (!GateClear(atFar, player, eligible)) return false;
-            foreach (Collider hit in Physics.OverlapBox(rotor.position, CageHalfSize,
+            foreach (Collider hit in Physics.OverlapBox(rotor.TransformPoint(CabinContactCenter), CabinContactExtents,
                 rotor.rotation, ~0, QueryTriggerInteraction.Ignore))
             {
                 var body = hit.attachedRigidbody;
-                if (!body || body == player || !eligible(body)) continue;
-                if (!CanClearGate(hit.bounds)) return false;
-                if (ContainsCabin(body.worldCenterOfMass)) passengers.Add(body);
+                if (body && eligible(body) && ContainsCabin(body.worldCenterOfMass)) passengers.Add(body);
             }
-            if (held && !passengers.Contains(held)) return false;
-            rider = recall ? null : player;
-            recalling = recall;
             travel = 0f;
             turning = true;
-            SetGates();
-            return true;
         }
 
-        private bool GateClear(bool far, Rigidbody player, Func<Rigidbody, bool> eligible)
+        private void SetAngle(float target)
         {
-            Transform gate = (far ? farGate : nearGate).transform;
-            foreach (Collider hit in Physics.OverlapBox(gate.position, gate.lossyScale * .5f,
-                gate.rotation, ~0, QueryTriggerInteraction.Ignore))
-            {
-                var body = hit.attachedRigidbody;
-                if (body && (body == player || eligible(body))) return false;
-            }
-            return true;
+            angle = target;
+            rotor.localRotation = Quaternion.AngleAxis(angle, Vector3.forward);
         }
 
-        private bool CanClearGate(Bounds worldBounds)
-        {
-            // The bounding-box projection is conservative for loose objects and loaded carts.
-            float z = rotor.InverseTransformPoint(worldBounds.center).z;
-            Vector3 axis = rotor.forward;
-            float reach = Vector3.Dot(worldBounds.extents, new Vector3(Mathf.Abs(axis.x), Mathf.Abs(axis.y), Mathf.Abs(axis.z)));
-            return Mathf.Abs(z) + reach <= HalfLength - GateClearance;
-        }
-
-        internal void TrackEntrants(List<Rigidbody> actors, Func<Rigidbody, bool> eligible)
+        internal void TrackEntrants(List<Rigidbody> actors, Func<Rigidbody, bool> eligible, float thresholdReach = 0f)
         {
             int count;
-            while ((count = Physics.OverlapBoxNonAlloc(rotor.position, CageHalfSize, cageContacts, rotor.rotation,
-                ~0, QueryTriggerInteraction.Ignore)) == cageContacts.Length)
+            Vector3 extents = CabinContactExtents + Vector3.forward * thresholdReach;
+            while ((count = Physics.OverlapBoxNonAlloc(rotor.TransformPoint(CabinContactCenter), extents,
+                cageContacts, rotor.rotation, ~0, QueryTriggerInteraction.Ignore)) == cageContacts.Length)
                 Array.Resize(ref cageContacts, cageContacts.Length * 2);
             for (int i = 0; i < count; i++)
             {
@@ -222,75 +142,53 @@ namespace Contour4.NativeRaid.Runtime
         }
 
         internal bool Step(float deltaTime, Rigidbody player, Action<Vector3, Quaternion, ISet<Rigidbody>> rebase,
-            Action<Vector3, Quaternion, ISet<Rigidbody>> moveCartHistory = null, IEnumerable<Rigidbody> nearbyActors = null)
+            Action<Rigidbody, Vector3, Quaternion> moveCartHistory, IEnumerable<Rigidbody> nearbyActors)
         {
             if (!turning || deltaTime <= 0f) return false;
+            if (player && ContainsCabin(player.position))
+                LevelObserver(player, rotor.up, rebase);
             bool observerAboard = player && ContainsCabin(player.position);
-            if (!recalling && !returning && (!player || player != rider))
-            {
-                // Keep the last accessible dock. A rider who lost control inside can be
-                // transported with the cargo, while a replacement outside stays put.
-                if (rider && rider != player && ContainsCabin(rider.position)) passengers.Add(rider);
-                returning = true;
-                interruptedTurn = Mathf.SmoothStep(0, 1, travel);
-                travel = 0f;
-            }
-            // Update the load before rotating any body so a crossing takes effect this tick.
-            passengers.RemoveWhere(body => !IsPassenger(body, player));
-            if (nearbyActors != null)
-                foreach (var body in nearbyActors)
-                    if (IsPassenger(body, player)) passengers.Add(body);
-            if (observerAboard) LevelObserver(player, rotor.up, rebase);
 
-            float duration = returning ? Duration * Mathf.Max(.15f, interruptedTurn) : Duration;
-            travel = Mathf.Min(travel + deltaTime / duration, 1f);
-            float smooth = Mathf.SmoothStep(0, 1, travel);
-            float turn = returning ? interruptedTurn * (1f - smooth) : smooth;
-            Quaternion localTarget = Quaternion.AngleAxis(turnDegrees * (atFar ? 1f - turn : turn), Vector3.forward);
-            Quaternion worldTurn = transform.rotation * localTarget * Quaternion.Inverse(rotor.rotation);
+            travel = Mathf.Min(travel + deltaTime / Duration, 1f);
+            float turn = Mathf.SmoothStep(0, 1, travel);
+            float target = turnDegrees * (atFar ? 1f - turn : turn);
+            float change = target - angle;
             Vector3 pivot = transform.position;
+            Quaternion rigidTurn = RigidTurn(change);
+            Quaternion observerTurn = observerAboard ? rigidTurn : Quaternion.identity;
+            Quaternion inverseObserver = Quaternion.Inverse(observerTurn);
 
-            // With an observer aboard, the inverse rebase keeps the controller upright.
-            // Detached bodies move only with that change of coordinates.
-            Quaternion passengerTurn = observerAboard ? Quaternion.identity : worldTurn;
+            passengers.RemoveWhere(body => !IsPassenger(body));
+            foreach (var body in nearbyActors)
+                if (IsPassenger(body)) passengers.Add(body);
             foreach (var body in passengers)
-                if (body && body != player) poses.Add(new PassengerPose(body, pivot, passengerTurn));
+            {
+                var passengerTurn = inverseObserver * rigidTurn;
+                poses.Add(new PassengerPose(body, pivot, passengerTurn));
+                moveCartHistory(body, pivot, passengerTurn);
+            }
             if (observerAboard)
-                rebase(pivot + worldTurn * (player.position - pivot), Quaternion.Inverse(worldTurn), passengers);
-            else moveCartHistory?.Invoke(pivot, worldTurn, passengers);
-            rotor.localRotation = localTarget;
+                rebase(pivot + observerTurn * (player.position - pivot), inverseObserver, passengers);
+            SetAngle(target);
             foreach (var pose in poses) pose.Restore();
             poses.Clear();
 
             if (travel >= 1f)
             {
-                if (!returning) atFar = !atFar;
+                atFar = !atFar;
                 turning = false;
-                returning = false;
-                recalling = false;
-                rider = null;
                 passengers.Clear();
-                SetGates();
             }
             Physics.SyncTransforms();
             return observerAboard;
+
+            bool IsPassenger(Rigidbody body) => body && body != player && ContainsCabin(body.worldCenterOfMass);
         }
 
-        private void SetGates()
-        {
-            nearGate.SetActive(turning || atFar);
-            farGate.SetActive(turning || !atFar);
-        }
+        internal bool ContainsCabin(Vector3 point) => ContainsFlatCabin(rotor.InverseTransformPoint(point));
 
-        private bool IsPassenger(Rigidbody body, Rigidbody observer) =>
-            body && body != observer && ContainsCabin(body == rider ? body.position : body.worldCenterOfMass);
-
-        internal bool ContainsCabin(Vector3 point)
-        {
-            Vector3 local = rotor.InverseTransformPoint(point);
-            return Mathf.Abs(local.x) <= HalfWidth && Mathf.Abs(local.z) <= HalfLength &&
-                local.y >= -HalfHeight - .10f && local.y <= HalfHeight;
-        }
+        internal static bool ContainsFlatCabin(Vector3 local) => Mathf.Abs(local.z) < HalfLength &&
+            Mathf.Abs(local.x) <= HalfWidth && local.y >= -FloorDepth - FloorTolerance && local.y <= -FloorDepth + Headroom;
 
         internal bool TryUp(Vector3 point, out Vector3 up) =>
             TryCabinOrDockUp(point, out up) || TryRoomUp(point, out up);
@@ -311,6 +209,31 @@ namespace Contour4.NativeRaid.Runtime
             return false;
         }
 
+        // Hold the sample in the room frame: the solo gravity controller can
+        // rebase the whole scene between consecutive physics ticks.
+        internal bool TryFieldSample(Vector3 feet, out Vector3 point, out Vector3 up, out Field field)
+        {
+            point = transform.InverseTransformPoint(feet);
+            if (ContainsFlatCabin(rotor.InverseTransformPoint(feet)))
+            {
+                up = rotor.localRotation * Vector3.up;
+                field = Field.Cabin;
+                return true;
+            }
+            if (Mathf.Abs(Mathf.Abs(point.z) - HalfLength) > DockSampleReach ||
+                Mathf.Abs(point.x) > RaidQuotaRotaryRoom.DeckEdgeRadius + .4f ||
+                Mathf.Abs(point.y) > RaidQuotaRotaryRoom.DeckEdgeRadius + .4f)
+            {
+                up = default;
+                field = default;
+                return false;
+            }
+            bool far = InFarField(feet);
+            up = far ? farDock.localRotation * Vector3.up : Vector3.up;
+            field = far ? Field.Far : Field.Near;
+            return true;
+        }
+
         internal void ObserveBody(Rigidbody body, Vector3 point)
         {
             if (!body) return;
@@ -327,7 +250,7 @@ namespace Contour4.NativeRaid.Runtime
                     ForgetBody(body);
                 else traversals[body] = (local, true);
             }
-            else if (local.y < -HalfHeight - Shell && roomField.Contains(local) &&
+            else if (local.y < -.12f && roomField.Contains(local) &&
                 Mathf.Abs(transform.InverseTransformPoint(point).z) <= HalfLength &&
                 Vector3.Dot(body.linearVelocity, transform.up) < 0f)
                 traversals[body] = (local, true);
@@ -342,7 +265,6 @@ namespace Contour4.NativeRaid.Runtime
             Vector3 local = transform.parent.InverseTransformPoint(current.position);
             if (!Continuous(traversal.Point, local)) return;
             traversals[current] = (local, traversal.Detached);
-            if (rider == previous) rider = current;
         }
 
         internal void ForgetBody(Rigidbody body)
@@ -382,7 +304,19 @@ namespace Contour4.NativeRaid.Runtime
         private bool InFarField(Vector3 point)
         {
             Vector3 dockPoint = farDock.InverseTransformPoint(point);
-            return dockPoint.z >= 0f && farField.Contains(dockPoint);
+            return TryProjectFarGap(ref dockPoint) && (RaidQuotaRotaryRoom.FarEntryField.Contains(dockPoint) ||
+                RaidQuotaRotaryRoom.FarUnderlipField.Contains(dockPoint) || farField.Contains(dockPoint) || farShaftField.Contains(dockPoint));
+        }
+
+        internal static bool TryProjectFarGap(ref Vector3 dockPoint)
+        {
+            // The lip stops short of the fixed ramp. A body stepping across
+            // that clearance is already in the landing field, so it cannot
+            // pick up an intervening tick of entrance gravity at a matched stop.
+            const float gap = RaidQuotaRotaryRoom.DockHalfLength - HalfLength;
+            if (dockPoint.z < -gap - .001f) return false;
+            dockPoint.z = Mathf.Max(0f, dockPoint.z);
+            return true;
         }
 
         internal bool FellInVoid(Vector3 point, Vector3 velocity, Rigidbody body = null)

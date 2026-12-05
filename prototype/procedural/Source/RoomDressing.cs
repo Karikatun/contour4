@@ -190,8 +190,14 @@ namespace Contour4.Procedural
                         DressingSurface.Seat);
         }
 
+        public void HingedFront(string panel, string handle, Vector3 pivot, float openAngle) =>
+            fronts.Add(new MovingFront(panel, handle, pivot, openAngle));
+
         public void Cabinet(string id, float x, float y, float wall, int side, float width, float depth = .8f,
-            bool powered = false)
+            bool powered = false) => Cabinet(id, x, y, wall, side, width, depth, 101f, 101f, powered);
+
+        public void Cabinet(string id, float x, float y, float wall, int side, float width, float depth,
+            float leftOpenAngle, float rightOpenAngle, bool powered = false)
         {
             float center = wall - side * depth / 2;
             float face = wall - side * depth;
@@ -204,11 +210,11 @@ namespace Contour4.Procedural
                 lootSurfaces.Add(new LootSurface(support, LootSurfaceKind.Cabinet, side));
             }
             if (width < 1.55f)
-                CabinetDoor(id, x, y, face, side, width, 1);
+                CabinetDoor(id, x, y, face, side, width, 1, leftOpenAngle);
             else
             {
-                CabinetDoor($"{id}-left", x - width / 4, y, face, side, width / 2, 1);
-                CabinetDoor($"{id}-right", x + width / 4, y, face, side, width / 2, -1);
+                CabinetDoor($"{id}-left", x - width / 4, y, face, side, width / 2, 1, leftOpenAngle);
+                CabinetDoor($"{id}-right", x + width / 4, y, face, side, width / 2, -1, rightOpenAngle);
             }
             if (powered)
             {
@@ -231,7 +237,8 @@ namespace Contour4.Procedural
             lootSurfaces.Add(new LootSurface(id, LootSurfaceKind.Raised, side));
         }
 
-        private void CabinetDoor(string id, float x, float y, float face, int side, float width, int hinge)
+        private void CabinetDoor(string id, float x, float y, float face, int side, float width, int hinge,
+            float openAngle = 101f)
         {
             float closedZ = face - side * .045f;
             string panel = $"{id}-door", handle = $"{id}-handle";
@@ -239,8 +246,8 @@ namespace Contour4.Procedural
                 DressingSurface.Worktop);
             Box(handle, x + hinge * (width / 2 - .13f), y + 1.14f, face - side * .095f,
                 .055f, .24f, .07f, DressingSurface.SteelTrim);
-            fronts.Add(new MovingFront(panel, handle,
-                new Vector3(x - hinge * (width / 2 - .055f), y + 1.19f, closedZ), side * hinge * 101f));
+            HingedFront(panel, handle, new Vector3(x - hinge * (width / 2 - .055f), y + 1.19f, closedZ),
+                side * hinge * openAngle);
         }
 
         // The left jamb retains the original cover collider identifier.

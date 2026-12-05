@@ -1,3 +1,4 @@
+using Contour4.NativeRaid;
 using HarmonyLib;
 using UnityEngine;
 
@@ -17,7 +18,7 @@ internal sealed class PortalBeamPresentation : MonoBehaviour
         {
             var player = __instance.playerAvatar;
             var grabber = player ? player.physGrabber : null;
-            if (!grabber || !grabber.isLocal)
+            if (!grabber)
                 return;
 
             __instance.TryGetComponent(out PortalBeamPresentation split);
@@ -54,6 +55,9 @@ internal sealed class PortalBeamPresentation : MonoBehaviour
 
     private static PortalGrab.GrabCrossing? GrabRoute(PhysGrabber grabber)
     {
+        if (NativeRaidFeature.SupportsCoopGame && CoopPortalCargo.GrabRoute(grabber) is { } coop)
+            return new PortalGrab.GrabCrossing(coop);
+        if (!grabber.isLocal) return null;
         var raid = ProceduralPortalPresentation.Grab;
         if (raid?.Module && raid.Module.isActiveAndEnabled && raid.Hold.IsHeldBy(grabber))
             return raid.Hold.Door;

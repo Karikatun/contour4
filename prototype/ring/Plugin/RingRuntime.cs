@@ -27,7 +27,6 @@ internal sealed partial class RingRuntime : MonoBehaviour
     private readonly List<Rigidbody> bodyBuffer = new();
     private readonly List<Bridge> bridges = new();
     private readonly List<Portal> portals = new();
-    private readonly PortalDoorDebris portalDoorDebris = new();
     private readonly RingFurnitureMounts furniture = new();
     private readonly RaidInteriorDetails interiorDetails = new();
     private readonly List<Crossing> doors = new();
@@ -69,10 +68,22 @@ internal sealed partial class RingRuntime : MonoBehaviour
     internal Transform[] Rooms => rooms;
     internal IReadOnlyList<Portal> Portals => portals;
     private static RingRuntime active;
-    internal static RingRuntime Active => active && active.live &&
+    internal static RingRuntime Active => active && active.isActiveAndEnabled && active.live &&
         (active.proceduralBranch ? Contour4.IsProceduralRaid(LevelGenerator.Instance) : Contour4.IsSoloRing(LevelGenerator.Instance))
         ? active : null;
     private static bool MainRaid => GameDirector.instance && GameState.GetValue(GameDirector.instance).ToString() == "Main";
+
+    internal static bool InsideLowRoom(Rigidbody body)
+    {
+        var current = Active;
+        if (!current || !body || body.gameObject.scene != current.gameObject.scene) return false;
+        Vector3 point = body.worldCenterOfMass;
+        foreach (var room in current.roomGravity)
+            if (room.ContainsRoom(point)) return true;
+        foreach (var bridge in current.bridges)
+            if (bridge.TryGetUp(bridge.Root.InverseTransformPoint(point), out _)) return true;
+        return false;
+    }
 
     internal void Connect(Module module)
     {
@@ -99,8 +110,16 @@ internal sealed partial class RingRuntime : MonoBehaviour
         ring = authoredRing;
         proceduralBranch = true;
         proceduralRaid = GetComponentInParent<RaidAssembly>();
-        proceduralRaid.BindRingGravity(reservation, TrackActor);
-        gameObject.AddComponent<RingActorGravityStep>().Owner = this;
+        if (proceduralRaid.Plan.IsCoop)
+        {
+            proceduralRaid.BindRingGravity(reservation, null, NetworkUp);
+            enabled = false;
+        }
+        else
+        {
+            proceduralRaid.BindRingGravity(reservation, TrackActor, ownsDoorwayActor: OwnsDoorwayActor);
+            gameObject.AddComponent<RingActorGravityStep>().Owner = this;
+        }
         PrepareRing();
         Debug.Log($"[Contour4Ring] Attached authored branch at {transform.position:F2}.");
     }
@@ -161,16 +180,6 @@ internal sealed partial class RingRuntime : MonoBehaviour
             return;
         }
 
-        // The authored quota doorway is already framed. Open its connection to the
-        // native starter so the generated Manor door cannot swing into the cart lane.
-        Transform truckDoor = Marker(rooms[0], "Quota__South_Truck");
-        string connectorName = RunManager.instance.levelCurrent.ConnectObject.Prefab.name + "(Clone)";
-        foreach (Transform child in levelRoot)
-        {
-            if (child.name == connectorName && Vector3.Distance(child.position, truckDoor.position) < 2f)
-                child.gameObject.SetActive(false);
-        }
-
         var extraction = generator.LevelParent.GetComponentsInChildren<ExtractionPoint>(true)
             .SingleOrDefault(candidate => (bool)AccessTools.Field(typeof(ExtractionPoint), "inStartRoom").GetValue(candidate));
         if (!extraction || !extraction.GetComponentInParent<StartRoom>())
@@ -222,6 +231,17 @@ internal sealed partial class RingRuntime : MonoBehaviour
 
     private bool InBranch(Vector3 point) => !proceduralBranch || proceduralRaid.ContainsRing(point);
 
+    // The generated sill can support a load outside the room reservation.
+    private bool OwnsDoorwayActor(Rigidbody body) =>
+        live && isActiveAndEnabled && cartSeams != null && cartSeams.TryGetSupport(body, out _);
+
+    private Vector3? NetworkUp(Vector3 point, Vector3 previousUp)
+    {
+        if (!InBranch(point)) return null;
+        Vector3 localUp = FindUp(point, point, ring.InverseTransformDirection(previousUp), out _);
+        return localUp.sqrMagnitude > .5f ? ring.TransformDirection(localUp) : null;
+    }
+
     private void TrackActor(Rigidbody body)
     {
         if (!furniture.OwnsFront(body) && bodies.TryAdd(body, Vector3.up))
@@ -258,17 +278,9 @@ internal sealed partial class RingRuntime : MonoBehaviour
             bool landedTumbling = TumbleOnJumpLanding(controller);
             bool usedDoor = false;
             Vector3 canonical = ring.InverseTransformPoint(player.worldCenterOfMass);
-            if (!landedTumbling && !player.isKinematic && portalDoorDebris.NeedsCheck())
-                foreach (var portal in portals)
-                {
-                    PortalEnd a = portal.A, b = portal.B;
-                    Vector3 observer = player.worldCenterOfMass;
-                    portalDoorDebris.ClearNear(observer, a.Center, a.Orientation, a.Width * .5f, a.Height * .5f, b.Center, b.Orientation);
-                    portalDoorDebris.ClearNear(observer, b.Center, b.Orientation, b.Width * .5f, b.Height * .5f, a.Center, a.Orientation);
-                }
             if (!landedTumbling && !player.isKinematic && TryCross(player, canonical, out var crossing, true))
             {
-                AdjustHeldTransfer(player, player, crossing);
+                if (!crossing.Exit.Upper) AdjustHeldTransfer(player, player, crossing);
                 jumpFieldOffsetInRing = null;
                 usedDoor = !crossing.Exit.Upper;
                 if (usedDoor)
@@ -317,7 +329,7 @@ internal sealed partial class RingRuntime : MonoBehaviour
             cartSeams?.ClearClaims();
         }
         if (localCargo)
-            cartSeams.PhysicsStep(ring, CanCrossDoorCargo, CrossedWhileLoose, (body, crossing) =>
+            cartSeams.PhysicsStep(ring, CanCrossDoorCargo, (body, crossing) =>
             {
                 cartCargoSamples.Remove(body);
                 lastCenters[body] = ring.InverseTransformPoint(body.worldCenterOfMass);
@@ -344,7 +356,9 @@ internal sealed partial class RingRuntime : MonoBehaviour
                 cartCargoSamples.Remove(body);
                 continue;
             }
-            if (!InBranch(body.worldCenterOfMass))
+            PortalEnd support = null;
+            bool inCartSeam = localCargo && cartSeams.TryGetSupport(body, out support);
+            if (!inCartSeam && !InBranch(body.worldCenterOfMass))
             {
                 bodies.Remove(body);
                 NativeRaidGravity.RefreshActorFromRing(proceduralRaid, body, inRing: false);
@@ -356,8 +370,6 @@ internal sealed partial class RingRuntime : MonoBehaviour
             }
 
             Vector3 center = ring.InverseTransformPoint(body.worldCenterOfMass);
-            PortalEnd support = null;
-            bool inCartSeam = localCargo && cartSeams.TryGetSupport(body, out support);
             if (inCartSeam)
             {
                 if (!cartSeams.IsCart(body))
@@ -388,11 +400,13 @@ internal sealed partial class RingRuntime : MonoBehaviour
         bodyBuffer.AddRange(bodies.Keys);
         foreach (var body in bodyBuffer)
         {
-            if (!body || body == player || body.isKinematic || !body.useGravity ||
-                !InBranch(body.worldCenterOfMass)) continue;
+            if (!body || body == player || body.isKinematic || !body.useGravity) continue;
 
-            Vector3 up = live && cartSeams.TryGetSupport(body, out var support)
-                ? ring.InverseTransformDirection(support.Room.up)
+            PortalEnd support = null;
+            bool inCartSeam = live && cartSeams.TryGetSupport(body, out support);
+            if (!inCartSeam && !InBranch(body.worldCenterOfMass)) continue;
+
+            Vector3 up = inCartSeam ? ring.InverseTransformDirection(support.Room.up)
                 : FindUp(body.position, body.worldCenterOfMass, bodies[body], out _);
             bodies[body] = up;
             cartSeams.SetSupportAxis(body, ring.TransformDirection(up));
@@ -402,7 +416,8 @@ internal sealed partial class RingRuntime : MonoBehaviour
 
     private void OnDisable()
     {
-        if (furniture.ReleaseHeld()) ClearHeldTransfer();
+        furniture.ReleaseHeld();
+        ClearHeldTransfer();
         cartCargoSamples.Clear();
         lastCenters.Clear();
         exitThresholds.Clear();
@@ -513,8 +528,6 @@ internal sealed partial class RingRuntime : MonoBehaviour
 
     private static readonly System.Reflection.FieldInfo HeldObject =
         AccessTools.Field(typeof(PhysGrabber), "grabbedPhysGrabObject");
-    private static readonly System.Reflection.FieldInfo PullingCart =
-        AccessTools.Field(typeof(PhysGrabCart), "cartBeingPulled");
     private readonly PortalGrab.MappedHold mappedHold = new();
     internal PortalGrab.MappedHold MappedGrab => mappedHold;
     private Vector3? mappedPullInRing;
@@ -539,8 +552,8 @@ internal sealed partial class RingRuntime : MonoBehaviour
         }
 
         Crossing fromPlayer = body == player ? crossing.Reverse() : crossing;
-        if (mappedHold.IsHeldBy(grabber) && mappedHold.Door?.Ring is Crossing previous &&
-            previous.Entry == fromPlayer.Exit && previous.Exit == fromPlayer.Entry)
+        if (mappedHold.IsHeldBy(grabber) && mappedHold.Door is PortalGrab.GrabCrossing previous &&
+            previous.Reverses(new PortalGrab.GrabCrossing(fromPlayer)))
         {
             ClearHeldTransfer();
             return;
@@ -565,19 +578,16 @@ internal sealed partial class RingRuntime : MonoBehaviour
     internal bool SteerCartAcrossDoor(PhysGrabCart cart)
     {
         var grabber = PhysGrabber.instance;
-        if (mappedHold.Door?.Ring is not Crossing crossing || crossing.Exit.Upper ||
-            mappedPullInRing is not Vector3 mapped || !mappedHold.IsHeldBy(grabber) || !cart.cartGrabPoint ||
-            mappedHold.Held.GetComponentInChildren<PhysGrabCart>() != cart)
+        if (!isActiveAndEnabled || mappedHold.Door?.Ring is not Crossing crossing || crossing.Exit.Upper ||
+            !mappedHold.IsHeldBy(grabber) || !grabber.physGrabPointPuller || !cart.cartGrabPoint ||
+            PortalCargoDoor.CartFor(mappedHold.Held) != cart)
             return false;
 
-        var body = mappedHold.Held.rb;
-        Vector3 up = crossing.Exit.Room.up;
-        Vector3 correction = Vector3.ProjectOnPlane(ring.TransformPoint(mapped) - cart.cartGrabPoint.position, up);
-        Vector3 desired = Vector3.ClampMagnitude(correction * 2.4f, 4.5f);
-        Vector3 planar = Vector3.ProjectOnPlane(body.linearVelocity, up);
-        grabber.OverridePhysGrabForcesDisable(.10f);
-        body.linearVelocity += Vector3.MoveTowards(planar, desired, Time.fixedDeltaTime * 8.0f) - planar;
-        PullingCart.SetValue(cart, true);
+        // The controller can cross during a physics step before the stock grabber's Update.
+        Vector3 pull = mappedPullInRing is Vector3 mapped
+            ? ring.TransformPoint(mapped) : crossing.TransformPoint(grabber.physGrabPointPuller.position);
+        Vector3? holder = grabber.playerAvatar ? crossing.TransformPoint(grabber.playerAvatar.transform.position) : null;
+        PortalGrip.SteerCart(cart, mappedHold.Held.rb, grabber, crossing.Exit.Room.up, pull, holder);
         return true;
     }
 
@@ -700,7 +710,7 @@ internal sealed partial class RingRuntime : MonoBehaviour
             bound = sites.Count == 2 && sites[0].Reduced != sites[1].Reduced;
             if (!bound)
             {
-                Debug.LogError("[Contour4Ring] Native fall impulse instructions differ from R.E.P.O. 0.5.2; stock player gravity retained.");
+                Debug.LogError("[Contour4Ring] Unexpected native fall impulse instructions; stock player gravity retained.");
                 return code;
             }
             foreach (var (index, _) in sites)
@@ -763,21 +773,6 @@ internal sealed partial class RingRuntime : MonoBehaviour
         if (!PortalCargoDoor.IsHeld(actor)) return true;
         return PortalCargoDoor.IsLocalHold(actor) &&
             ProceduralPortalPresentation.Grab?.Hold.IsHeldBy(PhysGrabber.instance) != true;
-    }
-
-    private bool CrossedWhileLoose(Rigidbody body, PortalEnd support)
-    {
-        // Preserve a real loose crossing when an item overlaps the basket for the first time this step.
-        if (!lastCenters.TryGetValue(body, out Vector3 previous)) return false;
-        cartCargoSamples.TryGetValue(body, out var sample);
-        if (sample.Support == support) return false;
-        Vector3 finish = body.worldCenterOfMass;
-        if (sample.Support == null && sample.Pending is Crossing blocked &&
-            blocked.Entry.DistanceFromPlane(finish) >= 0 && blocked.Entry.InAperture(finish))
-            return true;
-        if (!PortalCargoDoor.Continuous(ring, previous, finish, out var start))
-            return false;
-        return FindCrossing(body, start, finish, CrossingBlock(body, start, finish, false), false, out _);
     }
 
     private PortalEnd CrossingBlock(Rigidbody body, Vector3 start, Vector3 finish, bool isPlayer)
@@ -869,6 +864,13 @@ internal sealed partial class RingRuntime : MonoBehaviour
             exitThresholds[body] = crossing.Exit;
             return true;
         }
+        bool looseHatchCargo = false;
+        if (!isPlayer && PortalCargoDoor.TryActor(body, out var hatchActor) && PortalCargoDoor.IsMovableActor(hatchActor))
+        {
+            if (!PortalCargoDoor.CanGuide(hatchActor, permitsCart: false) || PortalCargoDoor.IsHeld(hatchActor) ||
+                PortalCargoDoor.IsBasketCargo(body)) return false;
+            looseHatchCargo = true;
+        }
 
         if (isPlayer && jumpTurn == JumpTurn.Turning)
         {
@@ -881,7 +883,60 @@ internal sealed partial class RingRuntime : MonoBehaviour
         bool playerDoor = isPlayer && !crossing.Exit.Upper;
         if (!playerDoor)
             center -= crossing.Exit.Normal * (crossing.Exit.Upper ? .055f : .001f);
+        if (looseHatchCargo)
+        {
+            var transfer = new NativeRaidPortalCargo.Motion(finish, center, turn);
+            var entry = crossing.Entry.CargoMouth;
+            Vector3 atHatch = entry.CrossingFraction(start, finish, out float fraction)
+                ? Vector3.LerpUnclamped(start, finish, fraction)
+                : finish - entry.Forward * entry.Local(finish).z;
+            Vector3 exitTravel = center - crossing.TransformPoint(atHatch);
+            if (!NativeRaidPortalCargo.ClearHatchCargo(body, transfer, exitTravel, entry))
+            {
+                var retreat = new NativeRaidPortalCargo.Motion(finish, start, Quaternion.identity);
+                if (NativeRaidPortalCargo.ClearHatchCargo(body, retreat, start - finish))
+                {
+                    NativeRaidPortalCargo.ApplyIndependent(null, new HashSet<Rigidbody> { body }, finish, start, Quaternion.identity);
+                    lastCenters[body] = previous;
+                }
+                else cartCargoSamples[body] = (null, crossing);
+                PortalCargoDoor.StopOutwardMotion(body, crossing.Entry.Normal);
+                return false;
+            }
+            NativeRaidPortalCargo.ApplyIndependent(null, new HashSet<Rigidbody> { body }, finish, center, turn);
+            lastCenters[body] = ring.InverseTransformPoint(body.worldCenterOfMass);
+            exitThresholds[body] = crossing.Exit;
+            return true;
+        }
+
         var centerOffset = body.worldCenterOfMass - body.position;
+        NativeRaidPortalCargo handTransfer = null;
+        Rigidbody handBody = null;
+        bool pass = !isPlayer || FitsPlayerAtMouth(body, crossing.Entry, start, finish, centerOffset) &&
+            (playerDoor ? CanLandAtDoor(body, crossing, start, finish, center, centerOffset)
+                : TryPlanUpperPassage(body, crossing, center, finish, centerOffset.y, out center, out handTransfer));
+        if (!pass)
+        {
+            Vector3 source = ring.TransformPoint(previous);
+            if (playerDoor)
+            {
+                Vector3 slide = finish - crossing.Entry.Normal *
+                    Mathf.Max(0f, crossing.Entry.DistanceFromPlane(finish) + .02f);
+                var avatar = PlayerAvatar.instance;
+                if (CoopPortalClearance.PlayerTravelClear(source - centerOffset, slide - centerOffset, crossing.Entry.Room.up,
+                    Quaternion.identity, avatar ? avatar.transform : null, body,
+                    support: crossing.Entry.IsLandingSurface))
+                    source = slide;
+            }
+            body.position += source - finish;
+            body.transform.position = body.position;
+            Vector3 normal = crossing.Entry.Normal;
+            body.linearVelocity -= normal * Mathf.Max(0f, Vector3.Dot(body.linearVelocity, normal));
+            lastCenters[body] = ring.InverseTransformPoint(source);
+            Physics.SyncTransforms();
+            return false;
+        }
+        if (handTransfer != null) handBody = handTransfer.Bodies.Single();
         Vector3 velocity = turn * body.linearVelocity;
         body.linearVelocity = isPlayer && crossing.Exit.Upper ? AirborneUpperVelocity(body, crossing, velocity) : velocity;
         body.angularVelocity = turn * body.angularVelocity;
@@ -892,10 +947,15 @@ internal sealed partial class RingRuntime : MonoBehaviour
         }
         else if (isPlayer)
         {
-            var exit = crossing.Exit;
-            center = exit.FindLandingCenter(center, centerOffset.y);
             // Put the exit beneath the unchanged controller and let the new field turn gravity.
-            RotateLevel(Quaternion.identity, body, center, finish);
+            RotateLevel(Quaternion.identity, body, center, finish, handBody);
+            if (handTransfer != null)
+            {
+                handTransfer.Apply();
+                lastCenters[handBody] = ring.InverseTransformPoint(handBody.worldCenterOfMass);
+                exitThresholds[handBody] = crossing.Exit;
+                bodies[handBody] = ring.InverseTransformDirection(crossing.Exit.Room.up);
+            }
         }
         else
         {
@@ -912,31 +972,107 @@ internal sealed partial class RingRuntime : MonoBehaviour
         return true;
     }
 
-    private void RotateLevel(Quaternion delta, Rigidbody player, Vector3? pivotOverride = null, Vector3? destinationOverride = null)
+    private static bool FitsPlayerAtMouth(Rigidbody player, PortalEnd entry, Vector3 start, Vector3 finish, Vector3 centerOffset)
     {
+        var mouth = entry.CargoMouth;
+        Vector3 atMouth = mouth.CrossingFraction(start, finish, out float fraction)
+            ? Vector3.LerpUnclamped(start, finish, fraction)
+            : finish - entry.Normal * entry.DistanceFromPlane(finish);
+        return CoopPortalClearance.FitsAperture(mouth, player, atMouth - centerOffset, entry.Room.up, entry.Upper);
+    }
+
+    private static bool CanLandAtDoor(Rigidbody player, Crossing crossing, Vector3 start, Vector3 finish,
+        Vector3 center, Vector3 centerOffset)
+    {
+        var avatar = PlayerAvatar.instance;
+        var end = crossing.Exit;
+        Vector3 atDoor = crossing.Entry.CargoMouth.CrossingFraction(start, finish, out float fraction)
+            ? Vector3.LerpUnclamped(start, finish, fraction)
+            : finish - crossing.Entry.Normal * crossing.Entry.DistanceFromPlane(finish);
+        Vector3 threshold = crossing.TransformPoint(atDoor);
+        Vector3 feetOffset = crossing.Rotation * centerOffset;
+        var grabber = PhysGrabber.instance;
+        var held = grabber && PortalGrip.TryHeld(grabber, out var item) ? item.rb : null;
+        return CoopPortalClearance.PlayerTravelClear(threshold - feetOffset, center - feetOffset, end.Room.up,
+            crossing.Rotation, avatar ? avatar.transform : null, player, held, end.IsLandingSurface);
+    }
+
+    private bool TryPlanUpperPassage(Rigidbody player, Crossing passage, Vector3 preferred, Vector3 finish,
+        float centerHeight, out Vector3 receiverCenter, out NativeRaidPortalCargo transfer)
+    {
+        receiverCenter = default;
+        transfer = null;
+        var grabber = PhysGrabber.instance;
+        var entry = passage.Entry;
+        var exit = passage.Exit;
+        (Vector3 Start, Vector3 Turn) Route(Vector3 landing) =>
+            CoopPortalClearance.HatchApproach(preferred - exit.Room.up * centerHeight, landing, exit.Center,
+                exit.Room.up, upper: true);
+        PhysGrabObject item = null;
+        NativeRaidPortalCargo.Motion motion = default;
+        Predicate<Vector3> accepts = null;
+        if (grabber && grabber.grabbed)
+        {
+            if (!grabber.isLocal || !PortalGrip.TryHeld(grabber, out item) || mappedHold.IsHeldBy(grabber) ||
+                furniture.OwnsFront(item.rb) || !PortalCargoDoor.CanGuide(item, permitsCart: false)) return false;
+            Quaternion turn = Quaternion.LookRotation(exit.ScreenUp, exit.Room.up) *
+                Quaternion.Inverse(Quaternion.LookRotation(entry.ScreenUp, entry.Room.up));
+            var avatar = grabber.playerAvatar ? grabber.playerAvatar.transform : null;
+            var mouth = entry.CargoMouth;
+            accepts = candidate => NativeRaidPortalCargo.TryPlanHand(mouth, entry.ScreenUp, entry.Room.up, turn,
+                player, avatar, item, player.position, candidate, out motion, Route(candidate));
+        }
+        var owner = PlayerAvatar.instance;
+        Quaternion arrivalTurn = Quaternion.FromToRotation(Vector3.up, exit.Room.up);
+        bool Path(Vector3 candidate, Predicate<Collider> relevant = null)
+        {
+            var route = Route(candidate);
+            bool Clear(Vector3 from, Vector3 to) => CoopPortalClearance.PlayerTravelClear(from, to, exit.Room.up,
+                arrivalTurn, owner ? owner.transform : null, player, item ? item.rb : null, exit.IsLandingSurface, relevant);
+            return Clear(route.Start, route.Turn) && Clear(route.Turn, candidate);
+        }
+        bool Geometry(Vector3 candidate) => Path(candidate, hit => CoopPortalClearance.AuthoredHatchGeometry(hit, exit.Room));
+        bool ClearLanding(Vector3 candidate) => Path(candidate) && (accepts == null || accepts(candidate));
+        if (!exit.TryFindHatchLanding(preferred, out var landing, ClearLanding, Geometry)) return false;
+        receiverCenter = landing + exit.Room.up * centerHeight;
+
+        // The level translates beneath the unchanged controller. Capture the hand in the final frame.
+        if (item)
+            transfer = NativeRaidPortalCargo.CaptureHand(grabber, item, new NativeRaidPortalCargo.Motion(
+                motion.Source, motion.Destination + finish - receiverCenter, motion.Rotation));
+        return true;
+    }
+
+    private void RotateLevel(Quaternion delta, Rigidbody player, Vector3? pivotOverride = null,
+        Vector3? destinationOverride = null, Rigidbody passingCargo = null)
+    {
+        float step = Time.fixedDeltaTime;
         Vector3 pivot = pivotOverride ?? player.position;
         Vector3 destination = destinationOverride ?? pivot;
+        var motion = new NativeRaidPortalCargo.Motion(pivot, destination, delta);
         Vector3 newRoot = destination + delta * (levelRoot.position - pivot);
         Quaternion newRotation = delta * levelRoot.rotation;
         bodyBuffer.Clear();
         bodyBuffer.AddRange(bodies.Keys);
         foreach (var body in bodyBuffer)
         {
-            if (!body || body == player)
+            if (!body || body == player || body == passingCargo)
                 continue;
-            bodyMoves.Add(new BodyMove(body, pivot, destination, delta));
+            bodyMoves.Add(new BodyMove(body, motion, step));
         }
         foreach (var body in furniture.RebaseBodies)
-            if (body) bodyMoves.Add(new BodyMove(body, pivot, destination, delta));
+            if (body) bodyMoves.Add(new BodyMove(body, motion, step));
 
         levelRoot.SetPositionAndRotation(newRoot, newRotation);
         foreach (var move in bodyMoves)
             move.Apply();
         cartSeams.ReorientNativeHistory(pivot, destination, delta);
-        bodyMoves.Clear();
         if (!player.isKinematic)
             player.linearVelocity = delta * player.linearVelocity;
         Physics.SyncTransforms();
+        foreach (var move in bodyMoves)
+            move.ReframeLoad(step);
+        bodyMoves.Clear();
     }
 
     private readonly List<BodyMove> bodyMoves = new();
@@ -948,14 +1084,18 @@ internal sealed partial class RingRuntime : MonoBehaviour
         private readonly Quaternion rotation;
         private readonly Vector3 velocity;
         private readonly Vector3 spin;
+        private readonly NativeRaidPortalCargo.Motion motion;
+        private readonly PendingBodyLoad load;
 
-        internal BodyMove(Rigidbody body, Vector3 pivot, Vector3 destination, Quaternion delta)
+        internal BodyMove(Rigidbody body, NativeRaidPortalCargo.Motion motion, float? step = null)
         {
             this.body = body;
-            position = destination + delta * (body.position - pivot);
-            rotation = delta * body.rotation;
-            velocity = delta * body.linearVelocity;
-            spin = delta * body.angularVelocity;
+            this.motion = motion;
+            position = motion.Map(body.position);
+            rotation = motion.Rotation * body.rotation;
+            velocity = motion.Rotation * body.linearVelocity;
+            spin = motion.Rotation * body.angularVelocity;
+            load = step is float fixedStep ? new PendingBodyLoad(body, motion.Rotation, fixedStep) : default;
         }
 
         internal void Apply()
@@ -968,7 +1108,10 @@ internal sealed partial class RingRuntime : MonoBehaviour
                 return;
             body.linearVelocity = velocity;
             body.angularVelocity = spin;
+            PortalImpactMotion.Reframe(body, motion);
         }
+
+        internal void ReframeLoad(float step) => load.Reframe(body, motion.Rotation, step);
     }
 
     internal bool TryMapPoint(Vector3 worldPosition, Func<int, Vector3, Vector2> project,

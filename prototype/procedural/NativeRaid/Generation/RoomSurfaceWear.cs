@@ -34,7 +34,8 @@ namespace Contour4.NativeRaid.Runtime
         private static readonly int WallChipC = Shader.PropertyToID("_WallChipC");
         private readonly Dictionary<(Material, Finish), Material> materials = new();
         private readonly List<Mesh> webs = new();
-        private Material webMaterial, paintedWall;
+        private Material webMaterial, paintedWall, sharedConcrete;
+        private Matrix4x4? sharedFloorFrame;
 
         internal static void Configure(Shader surfaceShader, Texture2D floor, Texture2D wall, Texture2D paintedMetal)
         {
@@ -43,6 +44,11 @@ namespace Contour4.NativeRaid.Runtime
             plaster = wall;
             enamel = paintedMetal;
         }
+
+        internal void UseSharedFloorFrame(Matrix4x4 frame) => sharedFloorFrame = frame;
+
+        internal static Matrix4x4 RoomToWear(MeshRenderer renderer, Transform room, MaterialPropertyBlock block) =>
+            block.GetMatrix(WearFrame) * renderer.worldToLocalMatrix * room.localToWorldMatrix;
 
         internal void Apply(Transform root, string room, IEnumerable<Block> geometry = null, GrayModule module = null,
             Func<MeshRenderer, Bounds, PaintedRoomWalls.Projection?> authoredWall = null)
@@ -87,6 +93,13 @@ namespace Contour4.NativeRaid.Runtime
                 bool furnitureBatch = renderer.transform.parent && renderer.transform.parent.name == "Static furniture render meshes";
                 BlockRole? role = roles != null && roles.TryGetValue(renderer.name, out var partRole) ? partRole : null;
                 Material[] surfaces = renderer.sharedMaterials;
+                if (sharedFloorFrame.HasValue && (role == BlockRole.Floor || name == "apron surface") &&
+                    surfaces.Any(UsesCommonConcrete) && surfaces.All(surface => UsesCommonConcrete(surface) ||
+                        surface && surface.renderQueue >= (int)RenderQueue.AlphaTest))
+                {
+                    ApplySharedConcrete(renderer, surfaces, block, root, oil);
+                    continue;
+                }
                 bool changed = false;
                 // A floating-origin shift cannot move the wear because this matrix is in room space.
                 Matrix4x4 relative = frame * renderer.localToWorldMatrix;
@@ -174,6 +187,44 @@ namespace Contour4.NativeRaid.Runtime
                     InstallWeb(root, new(7.235f, 2.68f, -9.735f), Vector3.left, Vector3.forward, .47f);
                     break;
             }
+        }
+
+        private static bool UsesCommonConcrete(Material surface) => surface &&
+            surface.name.ToLowerInvariant() is "v2_floor" or "institute-floor" or "deck" or "painted-deck";
+
+        private void ApplySharedConcrete(MeshRenderer renderer, Material[] surfaces, MaterialPropertyBlock block,
+            Transform root, Vector4 oil)
+        {
+            if (!sharedConcrete)
+            {
+                sharedConcrete = new Material(shader) { name = "Contour-4 common concrete", color = RoomFinish.FloorColor };
+                sharedConcrete.SetFloat("_WearKind", (float)Finish.Concrete);
+                sharedConcrete.SetFloat("_Glossiness", RoomFinish.Glossiness);
+                if (concrete) sharedConcrete.SetTexture("_WearMap", concrete);
+            }
+            // A glazed slab has separate opaque and glass submeshes.
+            for (int i = 0; i < surfaces.Length; i++)
+                if (UsesCommonConcrete(surfaces[i])) surfaces[i] = sharedConcrete;
+            renderer.sharedMaterials = surfaces;
+            // Bake the same metre-space projection into every concrete renderer.
+            // It follows the scene on a gravity rebase, just like room-local wear.
+            Matrix4x4 frame = sharedFloorFrame.Value;
+            Matrix4x4 relative = frame * renderer.localToWorldMatrix;
+            renderer.GetPropertyBlock(block);
+            block.SetMatrix(WearFrame, relative);
+            block.SetMatrix(WearInverseFrame, relative.inverse);
+            // Floor mesh edges include internal dock and sweep cuts. Dust should
+            // not outline those cuts as if each were a separate slab.
+            block.SetVector(WearMin, Vector3.one * -10000f);
+            block.SetVector(WearMax, Vector3.one * 10000f);
+            block.SetVector(WearProfile, new Vector4(.71f, .23f, 0, 1));
+            if (oil.w > 0)
+            {
+                Vector3 centre = frame.MultiplyPoint3x4(root.TransformPoint(oil));
+                oil = new Vector4(centre.x, centre.y, centre.z, oil.w);
+            }
+            block.SetVector(Oil, oil);
+            renderer.SetPropertyBlock(block);
         }
 
         private static Finish Classify(Material material, string name, BlockRole? role, bool furnitureBatch)
@@ -412,10 +463,12 @@ namespace Contour4.NativeRaid.Runtime
             foreach (Mesh mesh in webs) Destroy(mesh);
             if (webMaterial) Destroy(webMaterial);
             if (paintedWall) Destroy(paintedWall);
+            if (sharedConcrete) Destroy(sharedConcrete);
             materials.Clear();
             webs.Clear();
             webMaterial = null;
             paintedWall = null;
+            sharedConcrete = null;
         }
 
         private static void Destroy(Object resource)

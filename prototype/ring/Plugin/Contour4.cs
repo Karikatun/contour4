@@ -18,9 +18,10 @@ using Contour4Valuables;
 
 namespace SpaceJourney;
 
-[BepInPlugin(Id, "Contour-4", "0.3.9")]
+[BepInPlugin(Id, "Contour-4", "0.3.57")]
 [BepInDependency("REPOLib", "4.5.1")]
-[BepInDependency("spacejourney.contour4.valuables", BepInDependency.DependencyFlags.HardDependency)]
+[BepInDependency("spacejourney.contour4.valuables", "0.2.7")]
+[BepInDependency("asuty.repo.mapfix", BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Contour4 : BaseUnityPlugin
 {
     internal static Shader PortalShader { get; private set; }
@@ -41,8 +42,7 @@ public sealed class Contour4 : BaseUnityPlugin
             string directory = Path.GetDirectoryName(Info.Location);
             loadingArt = LoadingArt.Load(directory);
             roomBundle = RoomPrefabBundle.Load(Path.Combine(directory, RoomPrefabBundle.BundleName),
-                Path.Combine(directory, RoomPrefabBundle.PreparedBundleName), requireWear: true,
-                trenchPath: Path.Combine(directory, RoomPrefabBundle.TrenchBundleName));
+                Path.Combine(directory, RoomPrefabBundle.PreparedBundleName), requireWear: true);
             nativeRaid = NativeRaidFeature.Attach(Config, Logger, Id + ".procedural-feature", LevelName, loadingArt.Bind,
                 deferredRegistration: true, prepareCatalog: PrepareProceduralRaid, spawnCatalog: ProceduralCatalogLoot.Spawn,
                 present: PresentProceduralRaid, prefabBranch: () => proceduralRing, roomPrefabs: roomBundle.Prefabs);
@@ -101,8 +101,11 @@ public sealed class Contour4 : BaseUnityPlugin
             ProceduralRaidMap.AttachRing(raid, raid.BranchRoot.GetComponent<RingRuntime>(), entrance);
     }
 
-    private static void PresentProceduralRaid(RaidAssembly raid) =>
+    private static void PresentProceduralRaid(RaidAssembly raid)
+    {
         ProceduralPortalPresentation.Attach(raid.transform, raid.Context.Portals);
+        RaidFrameDiagnostics.Attach(raid.gameObject, raid.Plan.Seed);
+    }
 
     private bool registrationStarted;
 
@@ -110,9 +113,9 @@ public sealed class Contour4 : BaseUnityPlugin
     {
         if (registrationStarted) return;
         registrationStarted = true;
-        if (typeof(ValuableApi).Assembly.GetName().Version < new System.Version(0, 2, 4))
+        if (typeof(ValuableApi).Assembly.GetName().Version < new System.Version(0, 2, 7))
         {
-            Logger.LogError("Contour-4 levels were not registered: Contour4Valuables 0.2.4 or newer is required.");
+            Logger.LogError("Contour-4 levels were not registered: Contour4Valuables 0.2.7 or newer is required.");
             return;
         }
         StartCoroutine(RegisterWhenReady());
@@ -125,7 +128,7 @@ public sealed class Contour4 : BaseUnityPlugin
             yield return null;
         if (!ValuableApi.IsReady)
         {
-            Logger.LogError("Contour-4 levels were not registered: required Contour4Valuables 0.2.4 did not become ready within 30 seconds. Check its bundle and registration log.");
+            Logger.LogError("Contour-4 levels were not registered: required Contour4Valuables 0.2.7 did not become ready within 30 seconds. Check its bundle and registration log.");
             yield break;
         }
         try
@@ -150,10 +153,6 @@ public sealed class Contour4 : BaseUnityPlugin
     {
         if (Levels.RegisteredLevels.Any(level => level.name == LevelName))
             return;
-
-        var native = Levels.AllLevels.FirstOrDefault(level => level && level.name == "Level - Manor");
-        if (!native || native.StartRooms.Count == 0)
-            throw new InvalidOperationException("The stock Manor starter is unavailable.");
 
         string directory = Path.GetDirectoryName(Info.Location);
         var bundle = AssetBundle.LoadFromFile(Path.Combine(directory, "contour4-ring.bundle"));
@@ -180,27 +179,7 @@ public sealed class Contour4 : BaseUnityPlugin
             throw new InvalidOperationException("The handheld map shader is not supported.");
         bundle.Unload(false);
 
-        var level = Instantiate(native);
-        level.name = LevelName;
-        level.NarrativeName = "Контур-4";
-        level.NarrativeNameLocalized = null;
-        // Doorways need to show the full depth of the ring's 15 m rooms.
-        level.FogEndDistance = Mathf.Max(level.FogEndDistance, 24f);
-        level.ModuleAmount = 1; // One fixed layout, connected to the native starter.
-        level.PassageMaxAmount = 0;
-        level.HasEnemies = false;
-        level.ValuablePresets = native.ValuablePresets.ToList();
-        level.LoadingGraphic01 = new PrefabRef<Sprite>();
-        level.LoadingGraphic02 = new PrefabRef<Sprite>();
-        level.LoadingGraphic03 = new PrefabRef<Sprite>();
-        var content = ScriptableObject.CreateInstance<LevelContent>();
-        AccessTools.Field(typeof(LevelContent), "_level").SetValue(content, level);
-        content.ModulesNormal1.Add(root);
-        Levels.RegisterLevel(content);
-
-        level.StartRooms.Add(native.StartRooms[0]);
-        level.ConnectObject = native.ConnectObject;
-        level.BlockObject = native.BlockObject;
+        var level = NativeRaidLevel.Register(LevelName, "Контур-4", false, templates.transform, root);
         loadingArt.Bind(level);
         Logger.LogInfo("Contour-4 registered: 4 rooms, 2 bridges, 16 wall lights.");
     }
@@ -265,6 +244,7 @@ public sealed class Contour4 : BaseUnityPlugin
             if (ring)
             {
                 ring.Connect(__instance);
+                NativeRaidStartBay.InstallFixed(LevelGenerator.Instance, ProceduralRingBranch.EntranceOpening);
                 ValuableSites.InstallOrdinary(ring.Ring);
             }
         }

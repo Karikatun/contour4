@@ -87,11 +87,25 @@ namespace Contour4.NativeRaid.Runtime
             var floors = new List<FloorShape> { stock };
             var byFloor = new Dictionary<(int, string), FloorShape>();
             var links = new List<(Mouth A, Mouth B)>();
+            var rolledDocks = new List<(FloorShape Ground, float Offset)>();
             foreach (RaidPlan.Room room in draft.Rooms)
             {
+                if (RaidQuotaBridgeRoom.IsVariant(room.Module.Id))
+                {
+                    var ground = room.Module.Floors.Single(floor => floor.Id == RaidQuotaBridgeRoom.Ground);
+                    var shape = new FloorShape(room.Index, ground.Id, RaidQuotaBridgeRoom.MapFootprint(room.Module)
+                        .Select(Point).ToArray());
+                    floors.Add(shape);
+                    byFloor.Add(shape.Key, shape);
+                    rolledDocks.Add((shape, ground.MapContour.Max(p => p.X)));
+                    continue;
+                }
                 foreach (var floor in room.Module.Floors)
                 {
-                    var shape = new FloorShape(room.Index, floor.Id, floor.MapContour.Select(Point).ToArray());
+                    int sphere = draft.UsesGroundedLayout && floor.Id == "ground" ? SphericalChamber.GetMask(room.Module.Id) : 0;
+                    var outline = sphere != 0 ? SphereOutline((sphere & SphericalChamber.EastMask) != 0) :
+                        floor.MapContour.Select(Point).ToArray();
+                    var shape = new FloorShape(room.Index, floor.Id, outline);
                     floors.Add(shape);
                     byFloor.Add(shape.Key, shape);
                 }
@@ -142,6 +156,9 @@ namespace Contour4.NativeRaid.Runtime
             if (Arrange(4f, false) || Arrange(6f, true) || Arrange(9f, false) || Arrange(12f, true))
             {
                 layout = new RaidPlanarLayout(floors);
+                foreach (var (ground, offset) in rolledDocks)
+                    layout.poses.Add((ground.Key.Room, RaidQuotaBridgeRoom.Dock),
+                        new FlatPose(ground.Point(new Vector2(offset, 0)), ground.Pose.Angle));
                 return true;
             }
             layout = null;
@@ -179,7 +196,7 @@ namespace Contour4.NativeRaid.Runtime
                 foreach (var link in links)
                 {
                     if (reserved.Contains(link)) continue;
-                    if (!Clear(link.A, link.B, placed, reserved)) return false;
+                    if (!Clear(link.A, link.B, placed, reserved, draft.UsesGroundedLayout)) return false;
                     reserved.Add(link);
                 }
                 return true;
@@ -202,7 +219,7 @@ namespace Contour4.NativeRaid.Runtime
                             if (placed.Any(floor => bounds.Overlaps(floor.Bounds))) continue;
                             if (reserved.Any(link => Meets(Pad(bounds, CorridorPadding),
                                 link.A.Floor.Point(link.A.Sill), link.B.Floor.Point(link.B.Sill)))) continue;
-                            if (!Clear(from, to, placed, reserved)) continue;
+                            if (!Clear(from, to, placed, reserved, draft.UsesGroundedLayout)) continue;
                             placed.Add(to.Floor);
                             return true;
                         }
@@ -258,7 +275,7 @@ namespace Contour4.NativeRaid.Runtime
         }
 
         private static bool Clear(Mouth a, Mouth b, IEnumerable<FloorShape> floors,
-            IEnumerable<(Mouth A, Mouth B)> reserved)
+            IEnumerable<(Mouth A, Mouth B)> reserved, bool coop)
         {
             Vector2 from = a.Floor.Point(a.Sill);
             Vector2 to = b.Floor.Point(b.Sill);
@@ -268,9 +285,28 @@ namespace Contour4.NativeRaid.Runtime
             {
                 Vector2 first = other.A.Floor.Point(other.A.Sill);
                 Vector2 last = other.B.Floor.Point(other.B.Sill);
-                if (DistanceBetween(from, to, first, last) < 2f * CorridorPadding) return false;
+                if (DistanceBetween(from, to, first, last) >= 2f * CorridorPadding) continue;
+                if (!coop || !SeparateStairsAtLanding(a, b, other.A, other.B)) return false;
             }
             return true;
+        }
+
+        private static bool SeparateStairsAtLanding(Mouth a, Mouth b, Mouth c, Mouth d)
+        {
+            // Stair strips stop at the edges of a shared landing. A distance test with
+            // rounded ends also counts the space inside the landing against both strips.
+            if (a.Floor.Key.Room != b.Floor.Key.Room || c.Floor.Key.Room != d.Floor.Key.Room) return false;
+            if (b.Floor == c.Floor || b.Floor == d.Floor) (a, b) = (b, a);
+            if (a.Floor == d.Floor) (c, d) = (d, c);
+            if (a.Floor != c.Floor) return false;
+            Vector2 start = a.Floor.Point(a.Sill), otherStart = c.Floor.Point(c.Sill);
+            Vector2 axis = (start - otherStart).normalized;
+            Vector2 first = b.Floor.Point(b.Sill) - start;
+            Vector2 second = d.Floor.Point(d.Sill) - otherStart;
+            float reach = CorridorPadding * (Mathf.Abs(Cross(axis, first.normalized)) +
+                Mathf.Abs(Cross(axis, second.normalized)));
+            return Vector2.Dot(start - otherStart, axis) > reach &&
+                Vector2.Dot(first, axis) >= 0f && Vector2.Dot(second, axis) <= 0f;
         }
 
         private static float DistanceBetween(Vector2 a, Vector2 b, Vector2 c, Vector2 d)
@@ -361,6 +397,36 @@ namespace Contour4.NativeRaid.Runtime
 
         private static Vector2[] Rectangle(float minX, float minY, float maxX, float maxY) =>
             new[] { new Vector2(minX, minY), new Vector2(maxX, minY), new Vector2(maxX, maxY), new Vector2(minX, maxY) };
+
+        internal static Vector2[] SphereOutline(bool eastOpen)
+        {
+            const int steps = 24;
+            float span = SphericalChamber.HalfReservation;
+            float width = SphericalChamber.HalfWidth;
+            float radius = SphericalChamber.Radius;
+            float edge = Mathf.Asin(width / radius);
+            var outline = new List<Vector2>();
+            if (eastOpen)
+            {
+                outline.Add(new Vector2(span, -width));
+                outline.Add(new Vector2(span, width));
+            }
+            Arc(eastOpen ? edge : 0f, Mathf.PI - edge);
+            outline.Add(new Vector2(-span, width));
+            outline.Add(new Vector2(-span, -width));
+            Arc(Mathf.PI + edge, eastOpen ? 2 * Mathf.PI - edge : 2 * Mathf.PI);
+            if (!eastOpen) outline.RemoveAt(outline.Count - 1);
+            return outline.ToArray();
+
+            void Arc(float from, float to)
+            {
+                for (int i = 0; i <= steps; i++)
+                {
+                    float angle = Mathf.Lerp(from, to, i / (float)steps);
+                    outline.Add(radius * new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)));
+                }
+            }
+        }
 
         private static Vector2 Point(System.Numerics.Vector2 point) => new Vector2(point.X, point.Y);
     }

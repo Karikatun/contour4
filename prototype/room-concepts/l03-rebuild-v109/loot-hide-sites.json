@@ -1,0 +1,2386 @@
+{
+  "schemaVersion": 1,
+  "coordinateSystem": "Blender XYZ, right +X, room depth +Y, up +Z, metres",
+  "pivot": "bottom-center",
+  "stockFrontPivotFormula": "bottomCenter - forward * depthM / 2",
+  "occupancy": "One size alternative at most per site. Keep all hide volumes free of spawns.",
+  "crouchProfile": "Provisional geometric fixture. Native crouch collider dimensions unverified.",
+  "sizeEnvelopeSource": "prototype/procedural/NativeRaid/Editor/PreparedModules/PreparedModuleLoot.cs",
+  "lootSites": [
+    {
+      "id": "Chamber",
+      "label": "Камера",
+      "marker": "L03_LootSite_Chamber",
+      "approachMarker": "L03_LootApproach_Chamber",
+      "supportProxy": "L03_Collider_ChamberBase",
+      "bottomCenter": [
+        3.08,
+        1.55,
+        1.15
+      ],
+      "approachFeet": [
+        3.08,
+        -0.04,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": true,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            3.08,
+            1.425,
+            1.15
+          ],
+          "retrievalPath": [
+            [
+              3.08,
+              1.55,
+              1.15
+            ],
+            [
+              3.08,
+              1.55,
+              1.168
+            ],
+            [
+              3.08,
+              0.54,
+              1.168
+            ]
+          ]
+        },
+        {
+          "size": "Small",
+          "widthM": 0.5,
+          "depthM": 0.5,
+          "heightM": 0.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            3.08,
+            1.3,
+            1.15
+          ],
+          "retrievalPath": [
+            [
+              3.08,
+              1.55,
+              1.15
+            ],
+            [
+              3.08,
+              1.55,
+              1.168
+            ],
+            [
+              3.08,
+              0.54,
+              1.168
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L1"
+    },
+    {
+      "id": "RightBench",
+      "label": "Стол испытательного поста",
+      "marker": "L03_LootSite_RightBench",
+      "approachMarker": "L03_LootApproach_RightBench",
+      "supportProxy": "L03_Collider_StationTable",
+      "bottomCenter": [
+        4.22,
+        1.625,
+        1.05
+      ],
+      "approachFeet": [
+        5.01,
+        1.6,
+        0
+      ],
+      "outward": [
+        1,
+        0,
+        0
+      ],
+      "forward": [
+        -1,
+        0,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            4.345,
+            1.625,
+            1.05
+          ],
+          "retrievalPath": [
+            [
+              4.22,
+              1.625,
+              1.05
+            ],
+            [
+              4.22,
+              1.625,
+              1.068
+            ],
+            [
+              5.0,
+              1.625,
+              1.068
+            ]
+          ]
+        },
+        {
+          "size": "Small",
+          "widthM": 0.5,
+          "depthM": 0.5,
+          "heightM": 0.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            4.47,
+            1.625,
+            1.05
+          ],
+          "retrievalPath": [
+            [
+              4.22,
+              1.625,
+              1.05
+            ],
+            [
+              4.22,
+              1.625,
+              1.068
+            ],
+            [
+              5.0,
+              1.625,
+              1.068
+            ]
+          ]
+        },
+        {
+          "size": "Medium",
+          "widthM": 0.825,
+          "depthM": 0.825,
+          "heightM": 1.0,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            4.6325,
+            1.625,
+            1.05
+          ],
+          "retrievalPath": [
+            [
+              4.22,
+              1.625,
+              1.05
+            ],
+            [
+              4.22,
+              1.625,
+              1.068
+            ],
+            [
+              5.0,
+              1.625,
+              1.068
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L2"
+    },
+    {
+      "id": "FloorStaging",
+      "label": "Напольный карман у входа",
+      "marker": "L03_LootSite_FloorStaging",
+      "approachMarker": "L03_LootApproach_FloorStaging",
+      "supportProxy": "L03_Collider_Floor",
+      "bottomCenter": [
+        -4.09,
+        -2.92,
+        0
+      ],
+      "approachFeet": [
+        -2.87,
+        -2.92,
+        0
+      ],
+      "outward": [
+        1,
+        0,
+        0
+      ],
+      "forward": [
+        -1,
+        0,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -3.965,
+            -2.92,
+            0.0
+          ],
+          "retrievalPath": [
+            [
+              -4.09,
+              -2.92,
+              0
+            ],
+            [
+              -4.09,
+              -2.92,
+              0.018
+            ],
+            [
+              -2.87,
+              -2.92,
+              0.018
+            ]
+          ]
+        },
+        {
+          "size": "Small",
+          "widthM": 0.5,
+          "depthM": 0.5,
+          "heightM": 0.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -3.84,
+            -2.92,
+            0.0
+          ],
+          "retrievalPath": [
+            [
+              -4.09,
+              -2.92,
+              0
+            ],
+            [
+              -4.09,
+              -2.92,
+              0.018
+            ],
+            [
+              -2.87,
+              -2.92,
+              0.018
+            ]
+          ]
+        },
+        {
+          "size": "Medium",
+          "widthM": 0.825,
+          "depthM": 0.825,
+          "heightM": 1.0,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -3.6775,
+            -2.92,
+            0.0
+          ],
+          "retrievalPath": [
+            [
+              -4.09,
+              -2.92,
+              0
+            ],
+            [
+              -4.09,
+              -2.92,
+              0.018
+            ],
+            [
+              -2.87,
+              -2.92,
+              0.018
+            ]
+          ]
+        },
+        {
+          "size": "Big",
+          "widthM": 1.25,
+          "depthM": 1.25,
+          "heightM": 1.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -3.465,
+            -2.92,
+            0.0
+          ],
+          "retrievalPath": [
+            [
+              -4.09,
+              -2.92,
+              0
+            ],
+            [
+              -4.09,
+              -2.92,
+              0.018
+            ],
+            [
+              -2.87,
+              -2.92,
+              0.018
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L3"
+    },
+    {
+      "id": "RackWestIntermediateA",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackWestIntermediateA",
+      "approachMarker": "L03_LootApproach_RackWestIntermediateA",
+      "supportProxy": "L03_Collider_Rack_1_Deck_Hide",
+      "bottomCenter": [
+        -0.39,
+        4.14,
+        1.41
+      ],
+      "approachFeet": [
+        -0.39,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -0.39,
+            4.015,
+            1.41
+          ],
+          "retrievalPath": [
+            [
+              -0.39,
+              4.14,
+              1.41
+            ],
+            [
+              -0.39,
+              4.14,
+              1.428
+            ],
+            [
+              -0.39,
+              3.26,
+              1.428
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L4"
+    },
+    {
+      "id": "RackWestIntermediateB",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackWestIntermediateB",
+      "approachMarker": "L03_LootApproach_RackWestIntermediateB",
+      "supportProxy": "L03_Collider_Rack_1_Deck_Hide",
+      "bottomCenter": [
+        0.34,
+        4.14,
+        1.41
+      ],
+      "approachFeet": [
+        0.34,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            0.34,
+            4.015,
+            1.41
+          ],
+          "retrievalPath": [
+            [
+              0.34,
+              4.14,
+              1.41
+            ],
+            [
+              0.34,
+              4.14,
+              1.428
+            ],
+            [
+              0.34,
+              3.26,
+              1.428
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L5"
+    },
+    {
+      "id": "RackWestMiddle",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackWestMiddle",
+      "approachMarker": "L03_LootApproach_RackWestMiddle",
+      "supportProxy": "L03_Collider_Rack_1_Deck_3",
+      "bottomCenter": [
+        -1.295,
+        4.14,
+        1.8325
+      ],
+      "approachFeet": [
+        -1.295,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -1.295,
+            4.015,
+            1.8325
+          ],
+          "retrievalPath": [
+            [
+              -1.295,
+              4.14,
+              1.8325
+            ],
+            [
+              -1.295,
+              4.14,
+              1.8505
+            ],
+            [
+              -1.295,
+              3.26,
+              1.8505
+            ]
+          ]
+        },
+        {
+          "size": "Small",
+          "widthM": 0.5,
+          "depthM": 0.5,
+          "heightM": 0.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -1.295,
+            3.89,
+            1.8325
+          ],
+          "retrievalPath": [
+            [
+              -1.295,
+              4.14,
+              1.8325
+            ],
+            [
+              -1.295,
+              4.14,
+              1.8505
+            ],
+            [
+              -1.295,
+              3.26,
+              1.8505
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L6"
+    },
+    {
+      "id": "RackWestTopA",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackWestTopA",
+      "approachMarker": "L03_LootApproach_RackWestTopA",
+      "supportProxy": "L03_Collider_Rack_1_Deck_4",
+      "bottomCenter": [
+        -1.32,
+        4.14,
+        2.5725
+      ],
+      "approachFeet": [
+        -1.32,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -1.32,
+            4.015,
+            2.5725
+          ],
+          "retrievalPath": [
+            [
+              -1.32,
+              4.14,
+              2.5725
+            ],
+            [
+              -1.32,
+              4.14,
+              2.5904999999999996
+            ],
+            [
+              -1.32,
+              3.26,
+              2.5904999999999996
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L7"
+    },
+    {
+      "id": "RackWestTopB",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackWestTopB",
+      "approachMarker": "L03_LootApproach_RackWestTopB",
+      "supportProxy": "L03_Collider_Rack_1_Deck_4",
+      "bottomCenter": [
+        0.2,
+        4.14,
+        2.5725
+      ],
+      "approachFeet": [
+        0.2,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            0.2,
+            4.015,
+            2.5725
+          ],
+          "retrievalPath": [
+            [
+              0.2,
+              4.14,
+              2.5725
+            ],
+            [
+              0.2,
+              4.14,
+              2.5904999999999996
+            ],
+            [
+              0.2,
+              3.26,
+              2.5904999999999996
+            ]
+          ]
+        },
+        {
+          "size": "Small",
+          "widthM": 0.5,
+          "depthM": 0.5,
+          "heightM": 0.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            0.2,
+            3.89,
+            2.5725
+          ],
+          "retrievalPath": [
+            [
+              0.2,
+              4.14,
+              2.5725
+            ],
+            [
+              0.2,
+              4.14,
+              2.5904999999999996
+            ],
+            [
+              0.2,
+              3.26,
+              2.5904999999999996
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L8"
+    },
+    {
+      "id": "RackCenterIntermediateA",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackCenterIntermediateA",
+      "approachMarker": "L03_LootApproach_RackCenterIntermediateA",
+      "supportProxy": "L03_Collider_Rack_2_Deck_Hide",
+      "bottomCenter": [
+        1.33,
+        4.14,
+        1.41
+      ],
+      "approachFeet": [
+        1.33,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            1.33,
+            4.015,
+            1.41
+          ],
+          "retrievalPath": [
+            [
+              1.33,
+              4.14,
+              1.41
+            ],
+            [
+              1.33,
+              4.14,
+              1.428
+            ],
+            [
+              1.33,
+              3.26,
+              1.428
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L9"
+    },
+    {
+      "id": "RackCenterIntermediateB",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackCenterIntermediateB",
+      "approachMarker": "L03_LootApproach_RackCenterIntermediateB",
+      "supportProxy": "L03_Collider_Rack_2_Deck_Hide",
+      "bottomCenter": [
+        2.06,
+        4.14,
+        1.41
+      ],
+      "approachFeet": [
+        2.06,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            2.06,
+            4.015,
+            1.41
+          ],
+          "retrievalPath": [
+            [
+              2.06,
+              4.14,
+              1.41
+            ],
+            [
+              2.06,
+              4.14,
+              1.428
+            ],
+            [
+              2.06,
+              3.26,
+              1.428
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L10"
+    },
+    {
+      "id": "RackCenterMiddleA",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackCenterMiddleA",
+      "approachMarker": "L03_LootApproach_RackCenterMiddleA",
+      "supportProxy": "L03_Collider_Rack_2_Deck_3",
+      "bottomCenter": [
+        1.91,
+        4.14,
+        1.8325
+      ],
+      "approachFeet": [
+        1.91,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            1.91,
+            4.015,
+            1.8325
+          ],
+          "retrievalPath": [
+            [
+              1.91,
+              4.14,
+              1.8325
+            ],
+            [
+              1.91,
+              4.14,
+              1.8505
+            ],
+            [
+              1.91,
+              3.26,
+              1.8505
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L11"
+    },
+    {
+      "id": "RackCenterMiddleB",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackCenterMiddleB",
+      "approachMarker": "L03_LootApproach_RackCenterMiddleB",
+      "supportProxy": "L03_Collider_Rack_2_Deck_3",
+      "bottomCenter": [
+        3.08,
+        4.14,
+        1.8325
+      ],
+      "approachFeet": [
+        3.08,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            3.08,
+            4.015,
+            1.8325
+          ],
+          "retrievalPath": [
+            [
+              3.08,
+              4.14,
+              1.8325
+            ],
+            [
+              3.08,
+              4.14,
+              1.8505
+            ],
+            [
+              3.08,
+              3.26,
+              1.8505
+            ]
+          ]
+        },
+        {
+          "size": "Small",
+          "widthM": 0.5,
+          "depthM": 0.5,
+          "heightM": 0.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            3.08,
+            3.89,
+            1.8325
+          ],
+          "retrievalPath": [
+            [
+              3.08,
+              4.14,
+              1.8325
+            ],
+            [
+              3.08,
+              4.14,
+              1.8505
+            ],
+            [
+              3.08,
+              3.26,
+              1.8505
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L12"
+    },
+    {
+      "id": "RackCenterTopA",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackCenterTopA",
+      "approachMarker": "L03_LootApproach_RackCenterTopA",
+      "supportProxy": "L03_Collider_Rack_2_Deck_4",
+      "bottomCenter": [
+        1.32,
+        4.14,
+        2.5725
+      ],
+      "approachFeet": [
+        1.32,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            1.32,
+            4.015,
+            2.5725
+          ],
+          "retrievalPath": [
+            [
+              1.32,
+              4.14,
+              2.5725
+            ],
+            [
+              1.32,
+              4.14,
+              2.5904999999999996
+            ],
+            [
+              1.32,
+              3.26,
+              2.5904999999999996
+            ]
+          ]
+        },
+        {
+          "size": "Small",
+          "widthM": 0.5,
+          "depthM": 0.5,
+          "heightM": 0.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            1.32,
+            3.89,
+            2.5725
+          ],
+          "retrievalPath": [
+            [
+              1.32,
+              4.14,
+              2.5725
+            ],
+            [
+              1.32,
+              4.14,
+              2.5904999999999996
+            ],
+            [
+              1.32,
+              3.26,
+              2.5904999999999996
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L13"
+    },
+    {
+      "id": "RackCenterTopB",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackCenterTopB",
+      "approachMarker": "L03_LootApproach_RackCenterTopB",
+      "supportProxy": "L03_Collider_Rack_2_Deck_4",
+      "bottomCenter": [
+        3.281,
+        4.14,
+        2.5725
+      ],
+      "approachFeet": [
+        3.281,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            3.281,
+            4.015,
+            2.5725
+          ],
+          "retrievalPath": [
+            [
+              3.281,
+              4.14,
+              2.5725
+            ],
+            [
+              3.281,
+              4.14,
+              2.5904999999999996
+            ],
+            [
+              3.281,
+              3.26,
+              2.5904999999999996
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L14"
+    },
+    {
+      "id": "RackLow",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackLow",
+      "approachMarker": "L03_LootApproach_RackLow",
+      "supportProxy": "L03_Collider_Rack_3_Deck_1",
+      "bottomCenter": [
+        4.93,
+        4.14,
+        0.2925
+      ],
+      "approachFeet": [
+        4.93,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            4.93,
+            4.015,
+            0.2925
+          ],
+          "retrievalPath": [
+            [
+              4.93,
+              4.14,
+              0.2925
+            ],
+            [
+              4.93,
+              4.14,
+              0.3105
+            ],
+            [
+              4.93,
+              3.26,
+              0.3105
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L15"
+    },
+    {
+      "id": "RackMidA",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackMidA",
+      "approachMarker": "L03_LootApproach_RackMidA",
+      "supportProxy": "L03_Collider_Rack_3_Deck_2",
+      "bottomCenter": [
+        4.42,
+        4.14,
+        1.0825
+      ],
+      "approachFeet": [
+        4.42,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            4.42,
+            4.015,
+            1.0825
+          ],
+          "retrievalPath": [
+            [
+              4.42,
+              4.14,
+              1.0825
+            ],
+            [
+              4.42,
+              4.14,
+              1.1005
+            ],
+            [
+              4.42,
+              3.26,
+              1.1005
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L16"
+    },
+    {
+      "id": "RackMidB",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackMidB",
+      "approachMarker": "L03_LootApproach_RackMidB",
+      "supportProxy": "L03_Collider_Rack_3_Deck_2",
+      "bottomCenter": [
+        4.87,
+        4.14,
+        1.0825
+      ],
+      "approachFeet": [
+        4.87,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            4.87,
+            4.015,
+            1.0825
+          ],
+          "retrievalPath": [
+            [
+              4.87,
+              4.14,
+              1.0825
+            ],
+            [
+              4.87,
+              4.14,
+              1.1005
+            ],
+            [
+              4.87,
+              3.26,
+              1.1005
+            ]
+          ]
+        },
+        {
+          "size": "Small",
+          "widthM": 0.5,
+          "depthM": 0.5,
+          "heightM": 0.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            4.87,
+            3.89,
+            1.0825
+          ],
+          "retrievalPath": [
+            [
+              4.87,
+              4.14,
+              1.0825
+            ],
+            [
+              4.87,
+              4.14,
+              1.1005
+            ],
+            [
+              4.87,
+              3.26,
+              1.1005
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L17"
+    },
+    {
+      "id": "RackUpper",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackUpper",
+      "approachMarker": "L03_LootApproach_RackUpper",
+      "supportProxy": "L03_Collider_Rack_3_Deck_3",
+      "bottomCenter": [
+        4.94,
+        4.14,
+        1.8325
+      ],
+      "approachFeet": [
+        4.94,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            4.94,
+            4.015,
+            1.8325
+          ],
+          "retrievalPath": [
+            [
+              4.94,
+              4.14,
+              1.8325
+            ],
+            [
+              4.94,
+              4.14,
+              1.8505
+            ],
+            [
+              4.94,
+              3.26,
+              1.8505
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L18"
+    },
+    {
+      "id": "RackTopA",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackTopA",
+      "approachMarker": "L03_LootApproach_RackTopA",
+      "supportProxy": "L03_Collider_Rack_3_Deck_4",
+      "bottomCenter": [
+        4.59,
+        4.14,
+        2.5725
+      ],
+      "approachFeet": [
+        4.59,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            4.59,
+            4.015,
+            2.5725
+          ],
+          "retrievalPath": [
+            [
+              4.59,
+              4.14,
+              2.5725
+            ],
+            [
+              4.59,
+              4.14,
+              2.5904999999999996
+            ],
+            [
+              4.59,
+              3.26,
+              2.5904999999999996
+            ]
+          ]
+        },
+        {
+          "size": "Small",
+          "widthM": 0.5,
+          "depthM": 0.5,
+          "heightM": 0.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            4.59,
+            3.89,
+            2.5725
+          ],
+          "retrievalPath": [
+            [
+              4.59,
+              4.14,
+              2.5725
+            ],
+            [
+              4.59,
+              4.14,
+              2.5904999999999996
+            ],
+            [
+              4.59,
+              3.26,
+              2.5904999999999996
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L19"
+    },
+    {
+      "id": "RackTopB",
+      "label": "Полка стеллажа",
+      "marker": "L03_LootSite_RackTopB",
+      "approachMarker": "L03_LootApproach_RackTopB",
+      "supportProxy": "L03_Collider_Rack_3_Deck_4",
+      "bottomCenter": [
+        5.02,
+        4.14,
+        2.5725
+      ],
+      "approachFeet": [
+        5.02,
+        2.92,
+        0
+      ],
+      "outward": [
+        0,
+        -1,
+        0
+      ],
+      "forward": [
+        0,
+        1,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            5.02,
+            4.015,
+            2.5725
+          ],
+          "retrievalPath": [
+            [
+              5.02,
+              4.14,
+              2.5725
+            ],
+            [
+              5.02,
+              4.14,
+              2.5904999999999996
+            ],
+            [
+              5.02,
+              3.26,
+              2.5904999999999996
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L20"
+    },
+    {
+      "id": "LockerSouthHigh",
+      "label": "Верхняя полка южного шкафа",
+      "marker": "L03_LootSite_LockerSouthHigh",
+      "approachMarker": "L03_LootApproach_LockerSouthHigh",
+      "supportProxy": "L03_Collider_LockerSouth_LootDeck",
+      "bottomCenter": [
+        -5.01,
+        0.9,
+        1.595
+      ],
+      "approachFeet": [
+        -3.61,
+        0.86,
+        0
+      ],
+      "outward": [
+        1,
+        0,
+        0
+      ],
+      "forward": [
+        -1,
+        0,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -4.885,
+            0.9,
+            1.595
+          ],
+          "retrievalPath": [
+            [
+              -5.01,
+              0.9,
+              1.595
+            ],
+            [
+              -5.01,
+              0.9,
+              1.613
+            ],
+            [
+              -4.45,
+              0.87,
+              1.613
+            ],
+            [
+              -3.84,
+              0.87,
+              1.613
+            ]
+          ]
+        },
+        {
+          "size": "Small",
+          "widthM": 0.5,
+          "depthM": 0.5,
+          "heightM": 0.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -4.76,
+            0.9,
+            1.595
+          ],
+          "retrievalPath": [
+            [
+              -5.01,
+              0.9,
+              1.595
+            ],
+            [
+              -5.01,
+              0.9,
+              1.613
+            ],
+            [
+              -4.45,
+              0.87,
+              1.613
+            ],
+            [
+              -3.84,
+              0.87,
+              1.613
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L21"
+    },
+    {
+      "id": "LockerHigh",
+      "label": "Верхняя полка шкафа",
+      "marker": "L03_LootSite_LockerHigh",
+      "approachMarker": "L03_LootApproach_LockerHigh",
+      "supportProxy": "L03_Collider_LockerNorth_LootDeck",
+      "bottomCenter": [
+        -5.01,
+        1.86,
+        1.595
+      ],
+      "approachFeet": [
+        -3.61,
+        1.82,
+        0
+      ],
+      "outward": [
+        1,
+        0,
+        0
+      ],
+      "forward": [
+        -1,
+        0,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -4.885,
+            1.86,
+            1.595
+          ],
+          "retrievalPath": [
+            [
+              -5.01,
+              1.86,
+              1.595
+            ],
+            [
+              -5.01,
+              1.86,
+              1.613
+            ],
+            [
+              -4.45,
+              1.83,
+              1.613
+            ],
+            [
+              -3.84,
+              1.83,
+              1.613
+            ]
+          ]
+        },
+        {
+          "size": "Small",
+          "widthM": 0.5,
+          "depthM": 0.5,
+          "heightM": 0.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -4.76,
+            1.86,
+            1.595
+          ],
+          "retrievalPath": [
+            [
+              -5.01,
+              1.86,
+              1.595
+            ],
+            [
+              -5.01,
+              1.86,
+              1.613
+            ],
+            [
+              -4.45,
+              1.83,
+              1.613
+            ],
+            [
+              -3.84,
+              1.83,
+              1.613
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L22"
+    },
+    {
+      "id": "LockerSouthTop",
+      "label": "Крышка шкафа",
+      "marker": "L03_LootSite_LockerSouthTop",
+      "approachMarker": "L03_LootApproach_LockerSouthTop",
+      "supportProxy": "L03_Collider_LockerSouth_Roof",
+      "bottomCenter": [
+        -4.92,
+        1.0,
+        2.17
+      ],
+      "approachFeet": [
+        -3.62,
+        1.0,
+        0
+      ],
+      "outward": [
+        1,
+        0,
+        0
+      ],
+      "forward": [
+        -1,
+        0,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -4.795,
+            1.0,
+            2.17
+          ],
+          "retrievalPath": [
+            [
+              -4.92,
+              1.0,
+              2.17
+            ],
+            [
+              -4.92,
+              1.0,
+              2.1879999999999997
+            ],
+            [
+              -3.78,
+              1.0,
+              2.1879999999999997
+            ]
+          ]
+        },
+        {
+          "size": "Small",
+          "widthM": 0.5,
+          "depthM": 0.5,
+          "heightM": 0.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -4.67,
+            1.0,
+            2.17
+          ],
+          "retrievalPath": [
+            [
+              -4.92,
+              1.0,
+              2.17
+            ],
+            [
+              -4.92,
+              1.0,
+              2.1879999999999997
+            ],
+            [
+              -3.78,
+              1.0,
+              2.1879999999999997
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L23"
+    },
+    {
+      "id": "LockerNorthTop",
+      "label": "Крышка шкафа",
+      "marker": "L03_LootSite_LockerNorthTop",
+      "approachMarker": "L03_LootApproach_LockerNorthTop",
+      "supportProxy": "L03_Collider_LockerNorth_Roof",
+      "bottomCenter": [
+        -4.92,
+        1.96,
+        2.17
+      ],
+      "approachFeet": [
+        -3.62,
+        1.96,
+        0
+      ],
+      "outward": [
+        1,
+        0,
+        0
+      ],
+      "forward": [
+        -1,
+        0,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -4.795,
+            1.96,
+            2.17
+          ],
+          "retrievalPath": [
+            [
+              -4.92,
+              1.96,
+              2.17
+            ],
+            [
+              -4.92,
+              1.96,
+              2.1879999999999997
+            ],
+            [
+              -3.78,
+              1.96,
+              2.1879999999999997
+            ]
+          ]
+        },
+        {
+          "size": "Small",
+          "widthM": 0.5,
+          "depthM": 0.5,
+          "heightM": 0.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -4.67,
+            1.96,
+            2.17
+          ],
+          "retrievalPath": [
+            [
+              -4.92,
+              1.96,
+              2.17
+            ],
+            [
+              -4.92,
+              1.96,
+              2.1879999999999997
+            ],
+            [
+              -3.78,
+              1.96,
+              2.1879999999999997
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L24"
+    },
+    {
+      "id": "LockerClosedTop",
+      "label": "Крышка шкафа",
+      "marker": "L03_LootSite_LockerClosedTop",
+      "approachMarker": "L03_LootApproach_LockerClosedTop",
+      "supportProxy": "L03_Collider_LockerClosed",
+      "bottomCenter": [
+        -4.94,
+        2.83,
+        2.105
+      ],
+      "approachFeet": [
+        -3.62,
+        2.83,
+        0
+      ],
+      "outward": [
+        1,
+        0,
+        0
+      ],
+      "forward": [
+        -1,
+        0,
+        0
+      ],
+      "requiresDoorOpen": false,
+      "alternatives": [
+        {
+          "size": "Tiny",
+          "widthM": 0.25,
+          "depthM": 0.25,
+          "heightM": 0.25,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -4.815,
+            2.83,
+            2.105
+          ],
+          "retrievalPath": [
+            [
+              -4.94,
+              2.83,
+              2.105
+            ],
+            [
+              -4.94,
+              2.83,
+              2.1229999999999998
+            ],
+            [
+              -3.78,
+              2.83,
+              2.1229999999999998
+            ]
+          ]
+        },
+        {
+          "size": "Small",
+          "widthM": 0.5,
+          "depthM": 0.5,
+          "heightM": 0.5,
+          "yawDegrees": 0,
+          "stockFrontPivot": [
+            -4.69,
+            2.83,
+            2.105
+          ],
+          "retrievalPath": [
+            [
+              -4.94,
+              2.83,
+              2.105
+            ],
+            [
+              -4.94,
+              2.83,
+              2.1229999999999998
+            ],
+            [
+              -3.78,
+              2.83,
+              2.1229999999999998
+            ]
+          ]
+        }
+      ],
+      "alternativesMutuallyExclusive": true,
+      "diagramCode": "L25"
+    }
+  ],
+  "hideSites": [
+    {
+      "id": "RackWest",
+      "label": "Нижняя секция западного стеллажа",
+      "marker": "L03_Hide_RackWest",
+      "approachMarker": "L03_HideApproach_RackWest",
+      "supportProxy": "L03_Collider_Floor",
+      "feet": [
+        -1.16,
+        4.2,
+        0
+      ],
+      "accessPoints": [
+        [
+          -0.23,
+          2.9,
+          0
+        ],
+        [
+          -0.23,
+          4.2,
+          0
+        ],
+        [
+          -1.16,
+          4.2,
+          0
+        ]
+      ],
+      "losObserver": [
+        -1.15,
+        2.9,
+        1.04
+      ],
+      "losTarget": [
+        -1.16,
+        4.2,
+        1.04
+      ],
+      "coverProxy": "L03_Collider_Rack_1_HideScreen",
+      "coverVisibleObject": "Rack 1 lower concealing apron",
+      "capsule": {
+        "heightM": 1.25,
+        "diameterM": 0.5
+      },
+      "crouchProfileVerifiedNative": false,
+      "initialState": "open static furniture",
+      "diagramCode": "H1"
+    },
+    {
+      "id": "RackCenter",
+      "label": "Нижняя секция среднего стеллажа",
+      "marker": "L03_Hide_RackCenter",
+      "approachMarker": "L03_HideApproach_RackCenter",
+      "supportProxy": "L03_Collider_Floor",
+      "feet": [
+        3.03,
+        4.2,
+        0
+      ],
+      "accessPoints": [
+        [
+          2.05,
+          2.9,
+          0
+        ],
+        [
+          2.05,
+          4.2,
+          0
+        ],
+        [
+          3.03,
+          4.2,
+          0
+        ]
+      ],
+      "losObserver": [
+        3.04,
+        2.9,
+        1.04
+      ],
+      "losTarget": [
+        3.03,
+        4.2,
+        1.04
+      ],
+      "coverProxy": "L03_Collider_Rack_2_HideScreen",
+      "coverVisibleObject": "Rack 2 lower concealing apron",
+      "capsule": {
+        "heightM": 1.25,
+        "diameterM": 0.5
+      },
+      "crouchProfileVerifiedNative": false,
+      "initialState": "open static furniture",
+      "diagramCode": "H2"
+    },
+    {
+      "id": "LockerSouth",
+      "label": "Южный шкаф",
+      "marker": "L03_Hide_LockerSouth",
+      "approachMarker": "L03_HideApproach_LockerSouth",
+      "supportProxy": "L03_Collider_Floor",
+      "feet": [
+        -5.01,
+        0.93,
+        0
+      ],
+      "accessPoints": [
+        [
+          -3.4,
+          0.76,
+          0
+        ],
+        [
+          -4.27,
+          0.83,
+          0
+        ],
+        [
+          -5.01,
+          0.93,
+          0
+        ]
+      ],
+      "losObserver": [
+        -3.4,
+        1.48,
+        1.04
+      ],
+      "losTarget": [
+        -5.01,
+        0.93,
+        1.04
+      ],
+      "coverProxy": "L03_Collider_LockerSouth_OpenDoor",
+      "coverVisibleObject": "LockerSouthOpenDoor",
+      "capsule": {
+        "heightM": 1.25,
+        "diameterM": 0.5
+      },
+      "crouchProfileVerifiedNative": false,
+      "initialState": "open static furniture",
+      "diagramCode": "H3"
+    },
+    {
+      "id": "LockerNorth",
+      "label": "Северный шкаф",
+      "marker": "L03_Hide_LockerNorth",
+      "approachMarker": "L03_HideApproach_LockerNorth",
+      "supportProxy": "L03_Collider_Floor",
+      "feet": [
+        -5.01,
+        1.89,
+        0
+      ],
+      "accessPoints": [
+        [
+          -3.4,
+          1.72,
+          0
+        ],
+        [
+          -4.27,
+          1.79,
+          0
+        ],
+        [
+          -5.01,
+          1.89,
+          0
+        ]
+      ],
+      "losObserver": [
+        -3.4,
+        2.44,
+        1.04
+      ],
+      "losTarget": [
+        -5.01,
+        1.89,
+        1.04
+      ],
+      "coverProxy": "L03_Collider_LockerNorth_OpenDoor",
+      "coverVisibleObject": "LockerNorthOpenDoor",
+      "capsule": {
+        "heightM": 1.25,
+        "diameterM": 0.5
+      },
+      "crouchProfileVerifiedNative": false,
+      "initialState": "open static furniture",
+      "diagramCode": "H4"
+    }
+  ],
+  "supportInventory": [
+    {
+      "id": "RackWestIntermediate",
+      "visibleObject": "Rack 1 intermediate shelf",
+      "supportProxy": "L03_Collider_Rack_1_Deck_Hide",
+      "siteIds": [
+        "RackWestIntermediateA",
+        "RackWestIntermediateB"
+      ]
+    },
+    {
+      "id": "RackWestMiddle",
+      "visibleObject": "Rack 1 shelf",
+      "supportProxy": "L03_Collider_Rack_1_Deck_3",
+      "siteIds": [
+        "RackWestMiddle"
+      ]
+    },
+    {
+      "id": "RackWestTop",
+      "visibleObject": "Rack 1 shelf.001",
+      "supportProxy": "L03_Collider_Rack_1_Deck_4",
+      "siteIds": [
+        "RackWestTopA",
+        "RackWestTopB"
+      ]
+    },
+    {
+      "id": "RackCenterIntermediate",
+      "visibleObject": "Rack 2 intermediate shelf",
+      "supportProxy": "L03_Collider_Rack_2_Deck_Hide",
+      "siteIds": [
+        "RackCenterIntermediateA",
+        "RackCenterIntermediateB"
+      ]
+    },
+    {
+      "id": "RackCenterMiddle",
+      "visibleObject": "Rack 2 shelf",
+      "supportProxy": "L03_Collider_Rack_2_Deck_3",
+      "siteIds": [
+        "RackCenterMiddleA",
+        "RackCenterMiddleB"
+      ]
+    },
+    {
+      "id": "RackCenterTop",
+      "visibleObject": "Rack 2 shelf.001",
+      "supportProxy": "L03_Collider_Rack_2_Deck_4",
+      "siteIds": [
+        "RackCenterTopA",
+        "RackCenterTopB"
+      ]
+    },
+    {
+      "id": "RackEastBottom",
+      "visibleObject": "Rack 3 shelf",
+      "supportProxy": "L03_Collider_Rack_3_Deck_1",
+      "siteIds": [
+        "RackLow"
+      ]
+    },
+    {
+      "id": "RackEastMiddle",
+      "visibleObject": "Rack 3 shelf.001",
+      "supportProxy": "L03_Collider_Rack_3_Deck_2",
+      "siteIds": [
+        "RackMidA",
+        "RackMidB"
+      ]
+    },
+    {
+      "id": "RackEastUpper",
+      "visibleObject": "Rack 3 shelf.002",
+      "supportProxy": "L03_Collider_Rack_3_Deck_3",
+      "siteIds": [
+        "RackUpper"
+      ]
+    },
+    {
+      "id": "RackEastTop",
+      "visibleObject": "Rack 3 shelf.003",
+      "supportProxy": "L03_Collider_Rack_3_Deck_4",
+      "siteIds": [
+        "RackTopA",
+        "RackTopB"
+      ]
+    },
+    {
+      "id": "LockerSouthDeck",
+      "visibleObject": "LockerSouthLootDeck",
+      "supportProxy": "L03_Collider_LockerSouth_LootDeck",
+      "siteIds": [
+        "LockerSouthHigh"
+      ]
+    },
+    {
+      "id": "LockerNorthDeck",
+      "visibleObject": "LockerNorthLootDeck",
+      "supportProxy": "L03_Collider_LockerNorth_LootDeck",
+      "siteIds": [
+        "LockerHigh"
+      ]
+    },
+    {
+      "id": "LockerSouthTop",
+      "visibleObject": "LockerSouthRoof",
+      "supportProxy": "L03_Collider_LockerSouth_Roof",
+      "siteIds": [
+        "LockerSouthTop"
+      ]
+    },
+    {
+      "id": "LockerNorthTop",
+      "visibleObject": "LockerNorthRoof",
+      "supportProxy": "L03_Collider_LockerNorth_Roof",
+      "siteIds": [
+        "LockerNorthTop"
+      ]
+    },
+    {
+      "id": "LockerClosedTop",
+      "visibleObject": "Locker body",
+      "supportProxy": "L03_Collider_LockerClosed",
+      "siteIds": [
+        "LockerClosedTop"
+      ]
+    },
+    {
+      "id": "DrawingBoardLedge",
+      "visibleObject": "Drawing board pencil ledge",
+      "supportProxy": null,
+      "siteIds": [],
+      "exclusion": "Only 0.23 m deep before bevels; stock Tiny requires 0.25 m"
+    },
+    {
+      "id": "ClosedLockerInterior",
+      "visibleObject": "Locker inset door",
+      "supportProxy": "L03_Collider_LockerClosed",
+      "siteIds": [],
+      "exclusion": "Closed solid cupboard, no accessible internal shelf"
+    }
+  ]
+}

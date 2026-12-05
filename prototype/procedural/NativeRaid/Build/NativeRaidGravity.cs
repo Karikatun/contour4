@@ -21,6 +21,7 @@ internal sealed partial class NativeRaidGravity : MonoBehaviour
         AccessTools.FieldRefAccess<PhysGrabCart, Vector3>("actualVelocity");
     private static NativeRaidGravity active;
     private RaidAssembly raid;
+    private NativeRaidModule module;
     private Transform levelRoot;
     private readonly List<Rigidbody> actors = new();
     private readonly HashSet<Rigidbody> newRibbonLoot = new();
@@ -41,8 +42,11 @@ internal sealed partial class NativeRaidGravity : MonoBehaviour
 
     internal static void Attach(RaidAssembly raid)
     {
+        // A shared raid keeps its canonical world frame on every peer.
+        if (GameManager.Multiplayer()) return;
         var gravity = raid.gameObject.AddComponent<NativeRaidGravity>();
         gravity.raid = raid;
+        gravity.module = raid.GetComponent<NativeRaidModule>();
         gravity.levelRoot = raid.transform.root;
         gravity.hasMobiusHall = raid.Rooms.Any(room => room.Prepared && room.Plan.Module.Id == MobiusHall.Id);
         gravity.hasSphericalChamber = raid.Rooms.Any(room => room.Prepared && SphericalChamber.IsVariant(room.Plan.Module.Id));
@@ -72,6 +76,7 @@ internal sealed partial class NativeRaidGravity : MonoBehaviour
         requestedCabin = null;
         rotaryObserver = null;
         rotaryAvatar = null;
+        rotaryTumble.Clear();
         if (rotaryCabin) rotaryCabin.ClearTraversals();
     }
 
@@ -221,7 +226,8 @@ internal sealed partial class NativeRaidGravity : MonoBehaviour
 
     private void ApplyActorGravity(Rigidbody actor, bool ribbonOnly = false)
     {
-        if (!actor || actor == rotaryObserver) return;
+        if (!actor || actor == rotaryObserver || Contour4.NativeRaid.Enemies.NativeRaidEnemyGravity.OwnsBodyGravity(actor))
+            return;
         Vector3 center = actor.worldCenterOfMass;
         if (rotaryCabin && !ribbonOnly) rotaryCabin.ObserveBody(actor, center);
         if (actor.isKinematic || !actor.useGravity) return;
@@ -231,7 +237,7 @@ internal sealed partial class NativeRaidGravity : MonoBehaviour
                 rotaryCabin.ForgetBody(actor);
             return;
         }
-        if (raid.ContainsRing(center))
+        if (raid.OwnsRingActor(actor, center))
         {
             if (rotaryCabin) rotaryCabin.ForgetBody(actor);
             if (!ribbonOnly) raid.TrackRingActor?.Invoke(actor);
@@ -312,12 +318,13 @@ internal sealed partial class NativeRaidGravity : MonoBehaviour
 
     private bool TryActorUp(Rigidbody actor, Vector3 point, out Vector3 up, bool allowsHandOnly)
     {
+        if (module && module.TryGetCargoSupport(actor, out up)) return true;
         if (TryRotaryUp(actor, point, out up)) return true;
         if (hasSphericalChamber && allowsHandOnly && raid.TrySphericalUp(point, Vector3.zero, out up, out _)) return true;
         if (raid.TryUp(point, out up, allowsHandOnly)) return true;
         // The truck uses the original entrance floor basis.
         if (!actor.transform.IsChildOf(levelRoot)) return false;
-        up = raid.Room(raid.Plan.Entrance.Room).Root.up;
+        up = raid.Plan.Entrance.Up;
         return true;
     }
 
@@ -329,13 +336,19 @@ internal sealed partial class NativeRaidGravity : MonoBehaviour
             body.gameObject.scene != gravity.gameObject.scene) return false;
 
         Vector3 center = body.worldCenterOfMass;
-        if (gravity.raid.ContainsRing(center)) return false;
+        if (gravity.raid.OwnsRingActor(body, center)) return false;
+        if (gravity.module && gravity.module.TryGetCargoSupport(body, out up)) return true;
         if (gravity.TryRotaryUp(body, center, out up)) return true;
         if (gravity.raid.TryUp(center, out up, allowsHandOnly: false)) return true;
         if (!body.transform.IsChildOf(gravity.levelRoot)) return false;
-        up = gravity.raid.Room(gravity.raid.Plan.Entrance.Room).Root.up;
+        up = gravity.raid.Plan.Entrance.Up;
         return true;
     }
+
+    internal static bool InsideLowRoom(Rigidbody body) =>
+        active && active.raid && active.raid.Context != null && body && !GameManager.Multiplayer() &&
+        body.gameObject.scene == active.gameObject.scene &&
+        active.raid.TryActorUp(body.worldCenterOfMass, !active.carts.ContainsKey(body), out _);
 
     internal static void TransformCartHistory(PhysGrabCart cart, Func<Vector3, Vector3> map, Quaternion turn)
     {
@@ -349,7 +362,7 @@ internal sealed partial class NativeRaidGravity : MonoBehaviour
     internal static bool TryRebasePlayerAcross(RaidAssembly raid, NativeRaidPortal portal, Rigidbody body,
         Vector3 destinationFeet, ISet<Rigidbody> portalLoad = null, Rigidbody mappedHand = null)
     {
-        if (!body || !portal.Entrance || !portal.Exit ||
+        if (GameManager.Multiplayer() || !body || !portal.Entrance || !portal.Exit ||
             !raid.TryGetComponent(out NativeRaidGravity gravity)) return false;
         gravity.ClearNativeJump();
         gravity.ClearRibbon();
@@ -361,7 +374,14 @@ internal sealed partial class NativeRaidGravity : MonoBehaviour
             if (portalLoad != null)
                 foreach (var item in portalLoad) gravity.rotaryCabin.ForgetBody(item);
         }
-        gravity.Rebase(body, destinationFeet, Quaternion.Inverse(portal.TravelRotation), portalLoad, mappedHand);
+        // Solo moves the entire raid by inverse travel to keep the native player upright.
+        // Express the incoming optical view in that same rebased destination.
+        Quaternion rebase = Quaternion.Inverse(portal.TravelRotation);
+        var player = PlayerController.instance;
+        var look = new NativeRaidPlayerPose.PortalLook(player, player.playerAvatarScript,
+            rebase * portal.Rotation, Quaternion.identity);
+        gravity.Rebase(body, destinationFeet, rebase, portalLoad, mappedHand);
+        look.Apply();
         return true;
     }
 
@@ -388,7 +408,9 @@ internal sealed partial class NativeRaidGravity : MonoBehaviour
     private bool InLevelGravity(Rigidbody body)
     {
         Vector3 center = body.worldCenterOfMass;
-        return body.transform.IsChildOf(levelRoot) || (rotaryCabin && rotaryCabin.TracksBody(body)) ||
+        return Contour4.NativeRaid.Enemies.NativeRaidEnemyGravity.LeasedBody(body) ||
+            body.transform.IsChildOf(levelRoot) || (rotaryCabin && rotaryCabin.TracksBody(body)) ||
+            module && module.TryGetCargoSupport(body, out _) ||
             TryRotaryUp(body, center, out _) || raid.TryUp(center, out _) || raid.ContainsRing(center) ||
             hasSphericalChamber && raid.TrySphericalUp(center, Vector3.zero, out _, out _);
     }
@@ -419,12 +441,19 @@ internal sealed partial class NativeRaidGravity : MonoBehaviour
         if (mappedHand && !actors.Contains(mappedHand))
             actors.Add(mappedHand);
         Vector3 destination = player.position;
+        var enemyPoses = Contour4.NativeRaid.Enemies.NativeRaidEnemyGravity.CaptureRebase(raid.Context, actors, portalLoad,
+            pivot, destination, turn);
         stage.Apply(levelRoot, player, actors, pivot, turn, portalLoad);
+        if (enemyPoses != null)
+            foreach (var (motor, pose) in enemyPoses)
+                motor.ApplyRebase(pose);
+        var motion = new NativeRaidPortalCargo.Motion(pivot, destination, turn);
         foreach (var body in actors)
         {
-            if (body && (portalLoad == null || !portalLoad.Contains(body)) &&
-                carts.TryGetValue(body, out var cart) && cart && (Rigidbody)CartBody.GetValue(cart) == body)
-                TransformCartHistory(cart, point => destination + turn * (point - pivot), turn);
+            if (!body || portalLoad?.Contains(body) == true) continue;
+            PortalImpactMotion.Reframe(body, motion);
+            if (carts.TryGetValue(body, out var cart) && cart && (Rigidbody)CartBody.GetValue(cart) == body)
+                TransformCartHistory(cart, motion.Map, turn);
         }
     }
 }

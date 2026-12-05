@@ -1,0 +1,115 @@
+{
+  "validation": "Independent offline visible-FBX geometry and collider reimport",
+  "baselineFbxSha256": "d849d596389585f30d5ca73835974961e3ffed4b10ac5edb54405eb5a0de518e",
+  "finalFbxSha256": "f94d6a51abaa7f164bd64a0ac878c7528bb8844ba0da61ca4c0ca4e0010a76c4",
+  "finalBlendSha256": "330c7e05e635282ac4e1468dff4664b4efbe8e1a12c348110eeb1ea4429a3e48",
+  "siteManifestSha256": "fcd92ab8e1efe701b79529705cee93aa4643649a065ac11fcc341178b04b5e1a",
+  "accessibleDecksAndTops": 15,
+  "rackDeckSupportCount": 10,
+  "cabinetDeckSupportCount": 2,
+  "cabinetTopSupportCount": 3,
+  "excludedSurfaces": [
+    {
+      "id": "DrawingBoardLedge",
+      "visibleObject": "Drawing board pencil ledge",
+      "supportProxy": null,
+      "siteIds": [],
+      "exclusion": "Only 0.23 m deep before bevels; stock Tiny requires 0.25 m"
+    },
+    {
+      "id": "ClosedLockerInterior",
+      "visibleObject": "Locker inset door",
+      "supportProxy": "L03_Collider_LockerClosed",
+      "siteIds": [],
+      "exclusion": "Closed solid cupboard, no accessible internal shelf"
+    }
+  ],
+  "furnitureSpawnSites": 22,
+  "furnitureSizeAlternatives": 33.0,
+  "allLootSites": 25,
+  "allSizeAlternatives": 42.0,
+  "crouchShelters": 4,
+  "intermediateShelf": {
+    "undersideZ": 1.305,
+    "topZ": 1.41,
+    "overDeckClearanceM": 0.3175,
+    "testedCapsuleHeightM": 1.25,
+    "testedCapsuleDiameterM": 0.5
+  },
+  "mainAndServiceClearance": {
+    "main": {
+      "width": 2.3,
+      "limiter": "EastNorth"
+    },
+    "service": {
+      "width": 1.56,
+      "limiter": "StationTable"
+    }
+  },
+  "evaluatedSceneGeometry": {
+    "1": {
+      "evaluatedSurfaces": 649,
+      "triangleContacts": 875,
+      "sharedAssemblyInterfaces": [
+        {
+          "objects": [
+            "projector-Projector_Atlas",
+            "projector-Violet_Core"
+          ],
+          "collections": [
+            "02 · Projector bench",
+            "02 · Projector bench"
+          ],
+          "intersectingTrianglePairs": 1513,
+          "contained": false,
+          "coplanarAreaM2": 0.0029667,
+          "bboxOverlapM": [
+            0.27192,
+            1.041,
+            0.27192
+          ]
+        }
+      ]
+    },
+    "45": {
+      "evaluatedSurfaces": 649,
+      "triangleContacts": 875,
+      "sharedAssemblyInterfaces": [
+        {
+          "objects": [
+            "projector-Projector_Atlas",
+            "projector-Violet_Core"
+          ],
+          "collections": [
+            "02 · Projector bench",
+            "02 · Projector bench"
+          ],
+          "intersectingTrianglePairs": 1513,
+          "contained": false,
+          "coplanarAreaM2": 0.0029667,
+          "bboxOverlapM": [
+            0.27192,
+            1.041,
+            0.27192
+          ]
+        }
+      ]
+    }
+  },
+  "independentProof": [
+    {
+      "path": "unity/shelf-coverage-report.json",
+      "sha256": "277443e56b4a58cc8afb9abf1f3d617785b7adb25c7dc488e0a4192f0d996e41"
+    },
+    {
+      "path": "unity/loot-hide-report.json",
+      "sha256": "59764119db2f51e5bf151d1068f2aa8340ce0388efd20c358593fcf775e81172"
+    }
+  ],
+  "historicalReports": [
+    "inspection.json",
+    "loot-hide-inspection.json",
+    "finish-comparison.png"
+  ],
+  "scope": "Offline placement, retrieval, reach/cover and measured geometry. Native crouch and in-game loot registration not verified."
+}

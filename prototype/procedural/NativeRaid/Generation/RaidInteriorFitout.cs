@@ -55,8 +55,13 @@ namespace Contour4.NativeRaid.Runtime
 
         private static readonly Station[] Trench =
         {
-            new("Deck inspection controller", 3.35f, -6.37f, 1.75f, .63f, 1.55f, Equipment.Controls),
-            new("Bridge tools locker", 1.05f, -6.35f, 1.4f, .67f, 1.7f, Equipment.Storage),
+            new("Return line isolation", 14.35f, 2.85f, 1.45f, 3.4f, 1.8f, Equipment.Controls, -1),
+            new("Drain pumps", 10.35f, 3.85f, 1.45f, 3.4f, 2.05f, Equipment.Machine, -1),
+            new("Supply line pumps", 6.35f, 3.35f, 1.45f, 3.4f, 2.05f, Equipment.Machine, -1),
+            new("Inspection lockout bank", 2.35f, 3.35f, 3.6f, 1.65f, 1.8f, Equipment.Controls, -1),
+            new("Deck inspection controller", 5.35f, -1.65f, 1.8f, 1.2f, 1.55f, Equipment.Controls),
+            new("Bridge tools locker", 1.85f, -3.15f, 1.8f, 1.2f, 1.7f, Equipment.Storage),
+            new("Drain bay splash partition", 11.60f, 5.40f, 1.05f, .18f, 2.45f, Equipment.Partition)
         };
 
         private static readonly Station[] Observation =
@@ -67,7 +72,8 @@ namespace Contour4.NativeRaid.Runtime
 
         private static readonly Station[] IntactObservation =
         {
-            new("Camera test receiver", 10.35f, .35f, 1.8f, 1.2f, 1.8f, Equipment.Machine),
+            // Keep the turning envelope of the carried field core clear on the east side of the stand.
+            new("Camera test receiver", 10.35f, 0f, 1.8f, 1.2f, 1.8f, Equipment.Machine),
             new("Image capture terminal", 8.85f, 6.35f, 1.8f, 1.2f, 1.7f, Equipment.Controls, -1),
             new("Optical stand control", 6.85f, 2.35f, 1.8f, 1.2f, 1.65f, Equipment.Controls)
         };
@@ -110,6 +116,7 @@ namespace Contour4.NativeRaid.Runtime
         private readonly Dictionary<PrimitiveType, Mesh> equipmentMeshes = new();
         private readonly RaidReferenceRoomFitout reference;
         private readonly BrokenEquipment brokenEquipment;
+        private readonly ICollection<Mesh> meshes;
 
         internal RaidInteriorFitout(Material housing, Material controls, Material storage, Material trim, Material faceplate,
             ICollection<Material> materials, ICollection<Mesh> meshes, BrokenEquipment brokenEquipment)
@@ -119,9 +126,12 @@ namespace Contour4.NativeRaid.Runtime
             this.storage = storage;
             this.trim = trim;
             this.faceplate = faceplate;
+            this.meshes = meshes;
             reference = new RaidReferenceRoomFitout(housing.shader, materials, meshes, EquipmentMesh, brokenEquipment);
             this.brokenEquipment = brokenEquipment;
         }
+
+        internal void InstallServiceSeam(Transform root) => reference.InstallServiceSeam(root);
 
         internal Collider Install(string module, Transform room, int layer, List<Collider> colliders)
         {
@@ -142,7 +152,6 @@ namespace Contour4.NativeRaid.Runtime
             Transform group = RaidAssembly.Child(room, "Work bays");
             Place(stations);
             if (module == "shaft-plant") brokenEquipment.DressCabinet(room, colliders);
-            if (module == "maintenance-trench") DressTrench(group, layer);
             if (module == "calibration-sector") DressCalibration(group, layer, colliders);
             if (module == "observation-lab" || module == "observation-lab-broken-floor")
             {
@@ -150,13 +159,14 @@ namespace Contour4.NativeRaid.Runtime
                 Place(broken ? BrokenObservation : IntactObservation);
                 DressObservation(group, layer, colliders, broken);
             }
-            if (module == "sample-receiving") DressReceiving(group, layer);
+            if (module == "sample-receiving") DressReceiving(group, layer, colliders);
             if (module == "sample-storage-narrow") Place(NarrowStorage);
 
             return cableSupport;
 
             void Place(Station[] units)
             {
+                var added = new Dictionary<Material, List<CombineInstance>>();
                 foreach (var station in units)
                 {
                     var body = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -169,20 +179,18 @@ namespace Contour4.NativeRaid.Runtime
                         station.Kind == Equipment.Storage ? storage : housing;
                     colliders.Add(body.GetComponent<BoxCollider>());
 
-                    Detail(station, body.transform, layer);
+                    Detail(station, body.transform, layer, added);
                 }
-            }
-        }
-
-        private void DressTrench(Transform group, int layer)
-        {
-            // The catalog stand bears the equipment and owns collision for its footprint.
-            foreach (float x in new[] { 8.64f, 10.50f, 12.36f })
-            {
-                Piece(group, layer, "Fixed drain pump", new Vector3(x, 1.80f, .10f),
-                    new Vector3(1.38f, .76f, 2.90f), housing);
-                Piece(group, layer, "Pump nameplate", new Vector3(x, 1.83f, 1.56f),
-                    new Vector3(.60f, .20f, .03f), controls);
+                foreach (var pair in added)
+                {
+                    var detail = RaidAssembly.Child(group, "Batched station side details").gameObject;
+                    detail.layer = layer;
+                    var combined = new Mesh { name = "Contour-4 station side details " + pair.Key.name };
+                    meshes.Add(combined);
+                    combined.CombineMeshes(pair.Value.ToArray(), true, true);
+                    detail.AddComponent<MeshFilter>().sharedMesh = combined;
+                    detail.AddComponent<MeshRenderer>().sharedMaterial = pair.Key;
+                }
             }
         }
 
@@ -235,7 +243,7 @@ namespace Contour4.NativeRaid.Runtime
                 Piece(stand, layer, name, center, size, material);
         }
 
-        private void DressReceiving(Transform group, int layer)
+        private void DressReceiving(Transform group, int layer, List<Collider> colliders)
         {
             // The existing intake, sorting shelves and cold locker carry the workflow markers.
             InventoryNumber(group, layer, "Intake", 1, new Vector3(1.46f, 2.54f, -4.11f), 1);
@@ -250,8 +258,9 @@ namespace Contour4.NativeRaid.Runtime
             foreach (float x in new[] { 7.22f, 8.54f })
                 Piece(group, layer, "Sorting tray field", new Vector3(x, 2.13f, 3.22f),
                     new Vector3(.28f, .053f, .031f), trim);
-            Piece(group, layer, "Refrigeration unit fascia", new Vector3(5.63f, 2.365f, -3.47f),
-                new Vector3(1.68f, .31f, .55f), controls);
+            var refrigerationUnit = Piece(group, layer, SampleReceivingDressing.Prefix + "-refrigeration-unit",
+                new Vector3(5.63f, 2.365f, -3.47f), new Vector3(1.68f, .31f, .55f), controls);
+            colliders.Add(refrigerationUnit.AddComponent<BoxCollider>());
             for (int i = 0; i < 3; i++)
             {
                 foreach (int side in new[] { -1, 1 })
@@ -340,7 +349,8 @@ namespace Contour4.NativeRaid.Runtime
             return mesh;
         }
 
-        private void Detail(Station station, Transform body, int layer)
+        private void Detail(Station station, Transform body, int layer,
+            Dictionary<Material, List<CombineInstance>> added)
         {
             // Face details use the body mesh without adding collision or navigation shapes.
             Mesh mesh = body.GetComponent<MeshFilter>().sharedMesh;
@@ -373,6 +383,48 @@ namespace Contour4.NativeRaid.Runtime
                     else
                         Part("Kick plate", new Vector3(-.502f, -.39f, 0), new Vector3(.005f, .14f, .91f), faceplate);
                     break;
+            }
+
+            // The player can approach these free-standing units from their ends,
+            // not just the designated front.  Give those faces a readable service
+            // function without changing the solid envelope or loot supports.
+            foreach (int side in new[] { -1, 1 })
+            {
+                float x = side * .503f;
+                if (station.Kind == Equipment.Partition)
+                {
+                    if (station.Size.x < station.Size.z)
+                    {
+                        Added(new Vector3(x, .39f, 0), new Vector3(.006f, .035f, .94f), trim);
+                        Added(new Vector3(x, 0, -.46f), new Vector3(.006f, .80f, .025f), trim);
+                        Added(new Vector3(x, 0, .46f), new Vector3(.006f, .80f, .025f), trim);
+                    }
+                    else
+                    {
+                        float z = side * .503f;
+                        Added(new Vector3(0, .39f, z), new Vector3(.94f, .035f, .006f), trim);
+                        Added(new Vector3(-.46f, 0, z), new Vector3(.025f, .80f, .006f), trim);
+                        Added(new Vector3(.46f, 0, z), new Vector3(.025f, .80f, .006f), trim);
+                    }
+                    continue;
+                }
+                Added(new Vector3(x, .03f, 0), new Vector3(.006f, .76f, .76f), faceplate);
+                Added(new Vector3(side * .508f, .13f, .25f), new Vector3(.005f, .08f, .06f), trim);
+                for (int i = 0; i < 4; i++)
+                    Added(new Vector3(side * .508f, -.22f + i * .07f, -.06f),
+                        new Vector3(.005f, .025f, .48f), housing);
+            }
+
+            void Added(Vector3 position, Vector3 size, Material material)
+            {
+                if (!added.TryGetValue(material, out var instances))
+                    added.Add(material, instances = new List<CombineInstance>());
+                instances.Add(new CombineInstance
+                {
+                    mesh = mesh,
+                    transform = Matrix4x4.TRS(station.Center, Quaternion.identity, station.Size) *
+                        Matrix4x4.TRS(position, Quaternion.identity, size)
+                });
             }
 
             void Part(string name, Vector3 position, Vector3 size, Material material)

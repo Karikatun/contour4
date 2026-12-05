@@ -1,6 +1,7 @@
 using System.Reflection;
 using Contour4.NativeRaid.Runtime;
 using HarmonyLib;
+using SpaceJourney;
 using UnityEngine;
 
 namespace Contour4.NativeRaid;
@@ -19,13 +20,19 @@ internal sealed class NativeRaidInteractions : MonoBehaviour
     private Vector3 previousLocalFeet;
     private int occupiedLayers;
 
-    internal static void Attach(RaidAssembly raid, TrenchShutterMode shutterMode)
+    internal static void Attach(RaidAssembly raid)
     {
         if (raid.GetComponent<NativeRaidInteractions>()) return;
         var binding = raid.gameObject.AddComponent<NativeRaidInteractions>();
-        binding.interactions = RaidRoomInteractions.Attach(raid, shutterMode);
+        binding.interactions = RaidRoomInteractions.Attach(raid);
+        if (raid.BranchRoot && raid.BranchRoot.TryGetComponent<RingRuntime>(out var ring))
+            binding.interactions.AddCabinets(ring.BindFurnitureForRaid());
         binding.occupiedLayers = LayerMask.GetMask("PhysGrabObject", "PhysGrabObjectCart", "PhysGrabObjectHinge", "Enemy", "Player");
-        foreach (var front in binding.interactions.Cabinets) NativeRaidCabinetGrab.Install(front);
+        foreach (var front in binding.interactions.Cabinets)
+        {
+            if (raid.Plan.IsCoop) NativeRaidCabinetGrab.PrepareCoop(front);
+            else NativeRaidCabinetGrab.Install(front);
+        }
     }
 
     private static PlayerAvatar LiveAvatar()

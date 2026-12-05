@@ -41,7 +41,7 @@ namespace Contour4.Procedural.Catalog
                 mapPoint: new Vector2(-CornerSlice.RoomDepth, 0));
             var portal = group.Door($"{room.Id}-door-portal", room.Id,
                 new ModulePose(pose.Point(portalX, 0, half), pose.Right, pose.Up),
-                Cargo.Hand, DockUse.DoorPortal, Carry, 2.5f, mapPoint: new Vector2(portalX, half));
+                Cargo.Hand, DockUse.DoorPortal, Carry, RoomOpening.HandHeight, mapPoint: new Vector2(portalX, half));
             foreach (Solid solid in room.Solids.Where(s => s.Id != "outer-wall-right"))
             {
                 BlockRole role = solid.Plug ? BlockRole.Plug :

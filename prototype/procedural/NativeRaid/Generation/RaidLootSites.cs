@@ -18,10 +18,12 @@ namespace Contour4.NativeRaid.Runtime
         internal readonly Pose Pose;
         internal readonly Bounds LocalBounds;
         internal readonly string FloorId;
+        internal readonly string AlternativeGroup;
         internal readonly RaidLootPlacement.Retrieval? EquipmentRetrieval;
 
         internal RaidLootSlot(BakedRoom room, Collider support, LootSurfaceKind kind, RaidLootSize size,
-            Pose pose, Bounds localBounds, string floorId = null, RaidLootPlacement.Retrieval? equipmentRetrieval = null)
+            Pose pose, Bounds localBounds, string floorId = null, RaidLootPlacement.Retrieval? equipmentRetrieval = null,
+            string alternativeGroup = null)
         {
             Room = room;
             Support = support;
@@ -31,6 +33,7 @@ namespace Contour4.NativeRaid.Runtime
             LocalBounds = localBounds;
             FloorId = floorId;
             EquipmentRetrieval = equipmentRetrieval;
+            AlternativeGroup = alternativeGroup;
         }
 
         internal Vector3 WorldCenter => Room.Root.TransformPoint(LocalBounds.center);
@@ -81,6 +84,8 @@ namespace Contour4.NativeRaid.Runtime
             foreach (BakedRoom room in raid.Rooms)
             {
                 var interior = RaidLootPlacement.StructuralBounds(room);
+                var openingLane = room.Plan.OpeningRoutes == null ? Array.Empty<Bounds>() :
+                    RouteSweeps(room.Plan.OpeningRoutes, opening: true).ToArray();
                 bool Valid(RaidLootSlot slot) =>
                     slot.Placement(interior)?.AllowsEnvelope(slot.WorldPose, Envelope(slot.Size)) == true;
 
@@ -88,22 +93,35 @@ namespace Contour4.NativeRaid.Runtime
                 {
                     // The prefab and its checked sidecar own the site, support, floor and stock size.
                     // Large goods also need the assembled cart route to the stock entrance.
+                    var alternatives = new List<RaidLootSlot>();
                     foreach (var authored in raid.RoomPrefabs.PreparedLoot(room))
                     {
                         var slot = RepositionCeilingLoot(authored);
                         if (slot != authored && !Valid(authored)) continue;
                         if (slot.Size > RaidLootSize.Medium && !raid.Plan.HasCartAccess(room.Plan, slot.FloorId))
                             continue;
-                        if (RaidCatalogSites.OverlapsReservedLoot(slot) ||
+                        if (openingLane.Any(slot.LocalBounds.Intersects) || RaidCatalogSites.OverlapsReservedLoot(slot) ||
                             !Valid(slot))
                             continue;
-                        result.Add(slot);
+                        if (slot.AlternativeGroup == null) result.Add(slot);
+                        else alternatives.Add(slot);
+                    }
+                    // Only one volume may represent any physical location. Use a room-specific
+                    // roll so these alternatives do not change placement rolls in other rooms.
+                    if (alternatives.Count > 0)
+                    {
+                        var siteRoll = new System.Random(raid.Plan.Seed ^ room.Plan.Index ^ 0x0A132AD6);
+                        foreach (var site in alternatives.GroupBy(slot => slot.AlternativeGroup, StringComparer.Ordinal))
+                        {
+                            var choices = site.ToArray();
+                            result.Add(choices[siteRoll.Next(choices.Length)]);
+                        }
                     }
                     continue;
                 }
                 if (room.Plan == raid.Plan.ShaftTransit) continue;
                 var roomSlots = new List<RaidLootSlot>();
-                var routes = room.Plan.Module.Dressing.Count == 0 ? Array.Empty<Bounds>() : RouteSweeps(room).ToArray();
+                var routes = room.Plan.Module.Dressing.Count == 0 ? openingLane : RouteSweeps(room.Plan.Module.Routes).Concat(openingLane).ToArray();
                 var supports = room.Colliders.OfType<BoxCollider>().ToLookup(box => box.name);
                 if (room.Plan.Module.Id == FreightServiceRoom.SampleReceiving)
                 {
@@ -185,9 +203,7 @@ namespace Contour4.NativeRaid.Runtime
                     (10.82f, 6.51f, RaidLootSize.Tall), (12.95f, -2.66f, RaidLootSize.VeryTall) },
                 MaintenanceTrench.Id => new[] {
                     (2.0f, 5.70f, RaidLootSize.Wide), (6.48f, 5.78f, RaidLootSize.Tall),
-                    (13.45f, 5.68f, RaidLootSize.VeryTall),
-                    (MaintenanceTrench.SampleSite.X, MaintenanceTrench.SampleSite.Z, RaidLootSize.Small),
-                    (MaintenanceTrench.SampleReserveSite.X, MaintenanceTrench.SampleReserveSite.Z, RaidLootSize.Small) },
+                    (13.45f, 5.68f, RaidLootSize.VeryTall) },
                 "shaft-plant" => new[] { (17.65f, -.37f, RaidLootSize.Small) },
                 _ => Array.Empty<(float, float, RaidLootSize)>(),
             };
@@ -197,9 +213,7 @@ namespace Contour4.NativeRaid.Runtime
                 Vector3 size = Envelope(category);
                 Vector3 bottom = new(x, elevation + .008f, z);
                 float wallSide = id == "shaft-plant" ? 1 : Mathf.Sign(z);
-                Vector3 forward = id == MaintenanceTrench.Id && category == RaidLootSize.Small
-                    ? Vector3.right : Vector3.forward * wallSide;
-                var rotation = Quaternion.LookRotation(forward, Vector3.up);
+                var rotation = Quaternion.LookRotation(Vector3.forward * wallSide, Vector3.up);
                 var bounds = new Bounds(bottom + Vector3.up * (size.y * .5f), size);
                 if (!HasClearance(room, bounds.center, size, rotation) ||
                     result.Any(slot => slot.LocalBounds.Intersects(bounds)) || routes.Any(bounds.Intersects))
@@ -227,9 +241,9 @@ namespace Contour4.NativeRaid.Runtime
             !Physics.CheckBox(room.Root.TransformPoint(center), size / 2 - Vector3.one * .001f,
                 room.Root.rotation * orientation, ~0, QueryTriggerInteraction.Ignore);
 
-        private static IEnumerable<Bounds> RouteSweeps(BakedRoom room)
+        private static IEnumerable<Bounds> RouteSweeps(IEnumerable<HaulRoute> lanes, bool opening = false)
         {
-            foreach (var route in room.Plan.Module.Routes)
+            foreach (var route in lanes)
             {
                 var half = RaidPlan.Vector(route.Envelope) / 2;
                 foreach (var sample in route.Samples(.14f))
@@ -237,6 +251,14 @@ namespace Contour4.NativeRaid.Runtime
                     Vector3 up = RaidPlan.Vector(sample.Up);
                     Vector3 extent = Abs(RaidPlan.Vector(sample.Forward)) * half.x +
                         Abs(up) * half.y + Abs(RaidPlan.Vector(sample.Right)) * half.z;
+                    if (opening)
+                    {
+                        // Reserve at least a 1.50 m section in any local travel direction,
+                        // even when the cart body is turning sideways on the measured trace.
+                        var disc = new Vector3(Mathf.Sqrt(Mathf.Max(0,1-up.x*up.x)),
+                            Mathf.Sqrt(Mathf.Max(0,1-up.y*up.y)), Mathf.Sqrt(Mathf.Max(0,1-up.z*up.z)));
+                        extent = Vector3.Max(extent, disc * (RaidTruckRoutes.MinimumWidth / 2) + Abs(up) * half.y);
+                    }
                     yield return new Bounds(RaidPlan.Vector(sample.Position) + up * (half.y + .04f), extent * 2);
                 }
             }

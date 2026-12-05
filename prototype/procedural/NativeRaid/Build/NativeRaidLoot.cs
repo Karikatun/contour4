@@ -3,16 +3,68 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using Contour4.NativeRaid.Runtime;
 using Contour4.Procedural;
 using Contour4.Procedural.Catalog;
 using HarmonyLib;
+using Photon.Pun;
 using UnityEngine;
 
 namespace Contour4.NativeRaid;
 
+internal sealed class NativeRaidCatalogBudget : MonoBehaviour
+{
+    private static readonly AccessTools.FieldRef<ValuableObject, bool> ValueSet =
+        AccessTools.FieldRefAccess<ValuableObject, bool>("dollarValueSet");
+    private static readonly AccessTools.FieldRef<ValuableObject, int> PriceOverride =
+        AccessTools.FieldRefAccess<ValuableObject, int>("dollarValueOverride");
+    private static readonly AccessTools.FieldRef<ValuableObject, float> CurrentPrice =
+        AccessTools.FieldRefAccess<ValuableObject, float>("dollarValueCurrent");
+
+    private ValuableObject[] spawned;
+    internal int PlannedCount, PlannedMaximumDollars;
+    internal Action<RaidAssembly> Spawn { get; set; }
+    internal int CommittedCount => spawned?.Length ?? 0;
+    internal int CommittedDollars { get; private set; }
+    internal bool Counted => spawned != null && spawned.All(item => !item || ValueSet(item));
+
+    internal static bool TrySetSpawnPrice(ValuableObject item)
+    {
+        if (!item || !item.valuePreset) return false;
+        int minimum = Mathf.CeilToInt(item.valuePreset.valueMin);
+        int maximum = Mathf.FloorToInt(item.valuePreset.valueMax);
+        if (minimum <= 0 || maximum < minimum || maximum == int.MaxValue) return false;
+        // Match the companion's authored price roll. Stock still initializes the value and sends its RPC.
+        PriceOverride(item) = UnityEngine.Random.Range(minimum, maximum + 1);
+        return true;
+    }
+
+    internal void Commit(ValuableObject[] items)
+    {
+        var committed = items.Where(item => item).Distinct().ToArray();
+        int dollars = 0;
+        foreach (var item in committed)
+        {
+            int price = ValueSet(item) ? (int)CurrentPrice(item) : PriceOverride(item);
+            if (price <= 0) throw new InvalidOperationException("A spawned catalog valuable has no committed price.");
+            dollars = checked(dollars + price);
+        }
+        CommittedDollars = dollars;
+        spawned = committed;
+    }
+
+    internal void Rollback()
+    {
+        spawned = Array.Empty<ValuableObject>();
+        CommittedDollars = 0;
+    }
+}
+
 internal static class NativeRaidLoot
 {
+    private const string CompanionStockLootOwner = "spacejourney.contour4.valuables.stock-loot";
+    internal const string EarlyCatalogTag = "spacejourney.contour4.early-catalog/1";
     private static readonly AccessTools.FieldRef<ValuableDirector, int> MaximumCount =
         AccessTools.FieldRefAccess<ValuableDirector, int>("totalMaxAmount");
     private static readonly AccessTools.FieldRef<ValuableDirector, float> MaximumValue =
@@ -21,13 +73,35 @@ internal static class NativeRaidLoot
         AccessTools.FieldRefAccess<ValuableDirector, int>("valuableTargetAmount");
     private static readonly AccessTools.FieldRef<ValuableDirector, float> SpawnValue =
         AccessTools.FieldRefAccess<ValuableDirector, float>("totalCurrentValue");
-    private static readonly FieldInfo CurrentDollars = AccessTools.Field(typeof(ValuableObject), "dollarValueCurrent");
-    private static readonly FieldInfo OriginalDollars = AccessTools.Field(typeof(ValuableObject), "dollarValueOriginal");
-    private static readonly MethodInfo SpawnStockValuable = AccessTools.Method(typeof(ValuableDirector), "SpawnValuable");
+    private static readonly HashSet<ValuableDirector> Preparing = new();
     private static readonly Dictionary<ValuableDirector, (RaidLootBudget.Allocation Plan, List<PrefabRef>[] Pools,
-        Dictionary<ValuableVolume, ValuableVolume> EquipmentFallbacks, int ReplayCount)>
+        Dictionary<ValuableVolume, ValuableVolume> EquipmentFallbacks, Dictionary<ValuableVolume, PrefabRef> Prefabs)>
         Populating = new();
     private static readonly Dictionary<ValuableDirector, (ValuableVolume Volume, int[] Limits, int[] Original)> PendingFloor = new();
+
+    private sealed class CatalogPopulation(LevelGenerator generator, Level level, GameObject parent,
+        Photon.Realtime.Room room, int master, RaidAssembly raid, NativeRaidCatalogBudget budget)
+    {
+        internal NativeRaidCatalogBudget Budget => budget;
+
+        internal bool CanContinue(NativeRaidModule module)
+        {
+            if (!generator || generator != LevelGenerator.Instance || !level || generator.Level != level ||
+                room == null || !ReferenceEquals(PhotonNetwork.CurrentRoom, room))
+                return false;
+
+            if (parent && generator.LevelParent == parent && module && module.isActiveAndEnabled &&
+                module.transform.IsChildOf(parent.transform) && raid && raid.isActiveAndEnabled && budget &&
+                GameManager.instance && GameManager.Multiplayer() && master > 0 &&
+                PhotonNetwork.MasterClient?.ActorNumber == master && PhotonNetwork.IsMasterClient &&
+                SemiFunc.IsMasterClientOrSingleplayer() && !NativeRaidCoopSession.LeavingRoom)
+                return true;
+
+            // Stock launched this child separately. Its current parent still waits
+            // on setupComplete, so yield break would silently strand generation.
+            throw new InvalidOperationException("The current Contour-4 raid lost ownership during valuable preparation.");
+        }
+    }
 
     internal static Dictionary<ValuableVolume, RaidLootSlot> Install(RaidAssembly raid)
     {
@@ -65,64 +139,168 @@ internal static class NativeRaidLoot
         harmony.CreateClassProcessor(typeof(SetupHostPatch)).Patch();
         harmony.CreateClassProcessor(typeof(SpawnValuablePatch)).Patch();
         harmony.CreateClassProcessor(typeof(SpawnCosmeticPatch)).Patch();
+        harmony.CreateClassProcessor(typeof(StartRoundPatch)).Patch();
+        if (NativeRaidFeature.SupportsCoopGame)
+            harmony.CreateClassProcessor(typeof(CatalogReadinessPatch)).Patch();
+    }
+
+    [HarmonyPatch(typeof(ValuableObject), "Start")]
+    private static class CatalogReadinessPatch
+    {
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            var code = instructions.ToList();
+            var director = AccessTools.Field(typeof(ValuableDirector), "instance");
+            var amount = AccessTools.Field(typeof(ValuableDirector), "valuableSpawnAmount");
+            var sites = Enumerable.Range(0, Math.Max(0, code.Count - 5)).Where(index =>
+                code[index].LoadsField(director) && code[index + 1].opcode == OpCodes.Dup &&
+                code[index + 2].LoadsField(amount) && code[index + 3].opcode == OpCodes.Ldc_I4_1 &&
+                code[index + 4].opcode == OpCodes.Add && code[index + 5].StoresField(amount)).ToArray();
+            if (sites.Length != 1)
+                throw new InvalidOperationException("The native valuable readiness increment has changed.");
+
+            int credit = sites[0] + 3;
+            code[credit].opcode = OpCodes.Ldarg_0;
+            code.Insert(credit + 1, new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(CatalogReadinessPatch), nameof(ReadinessCredit))));
+            return code;
+        }
+
+        private static int ReadinessCredit(ValuableObject valuable)
+        {
+            // PUN assigns fresh instantiation data on both sender and receiver before
+            // activation, including when the pool supplies a previously used instance.
+            return valuable.TryGetComponent<PhotonView>(out var view) && view.IsRoomView &&
+                view.InstantiationData is [string tag] && tag == EarlyCatalogTag ? 0 : 1;
+        }
+    }
+
+    [HarmonyPatch(typeof(RoundDirector), "StartRound")]
+    private static class StartRoundPatch
+    {
+        private static void Postfix(ref IEnumerator __result)
+        {
+            if (GameManager.Multiplayer() && SemiFunc.IsMasterClientOrSingleplayer() &&
+                NativeRaidFeature.IsCoopLevel(NativeRaidFeature.CurrentRunLevel))
+                __result = AfterCatalog(__result);
+        }
+
+        private static IEnumerator AfterCatalog(IEnumerator stock)
+        {
+            try
+            {
+                var generator = LevelGenerator.Instance;
+                while (generator && !generator.Generated && SemiFunc.IsMasterClientOrSingleplayer() &&
+                    NativeRaidFeature.IsCoopLevel(NativeRaidFeature.CurrentRunLevel))
+                    yield return null;
+
+                // ValuableObject adds to haulGoalMax in its native pricing coroutine.
+                if (generator && generator.Generated && generator.LevelParent && SemiFunc.IsMasterClientOrSingleplayer())
+                {
+                    var catalog = generator.LevelParent.GetComponentInChildren<NativeRaidCatalogBudget>();
+                    // A failed or dropped optional object must not hold the round open.
+                    double deadline = Time.realtimeSinceStartupAsDouble + 2;
+                    while (catalog && !catalog.Counted && SemiFunc.IsMasterClientOrSingleplayer() &&
+                        Time.realtimeSinceStartupAsDouble < deadline)
+                        yield return null;
+                }
+                if (generator)
+                    while (stock.MoveNext()) yield return stock.Current;
+            }
+            finally { (stock as IDisposable)?.Dispose(); }
+        }
     }
 
     [HarmonyPatch(typeof(ValuableDirector), "SetupHost")]
     private static class SetupHostPatch
     {
+        [HarmonyBefore(CompanionStockLootOwner)]
         private static void Postfix(ValuableDirector __instance, ref IEnumerator __result)
         {
             var generator = LevelGenerator.Instance;
-            if (!generator || !generator.Level || generator.Level.name != NativeRaidFeature.LevelName ||
-                GameManager.Multiplayer() || !generator.LevelParent)
+            if (!generator || !GameManager.instance || !NativeRaidFeature.IsActiveRaidLevel(generator.Level) ||
+                !SemiFunc.IsMasterClientOrSingleplayer() || !generator.LevelParent)
                 return;
             var module = generator.LevelParent.GetComponentInChildren<NativeRaidModule>();
             if (module && module.Loot != null)
-                __result = Populate(__instance, __result, module);
+            {
+                // Valuables 0.2.5 wraps the co-op level even though Contour-4 places its catalog separately.
+                // Bind the native iterator first and preserve this level's own presets for its first step.
+                Level coopLevel = NativeRaidFeature.IsCoopLevel(generator.Level) ? generator.Level : null;
+                var raid = coopLevel ? module.GetComponent<RaidAssembly>() : null;
+                var catalog = raid ? raid.GetComponent<NativeRaidCatalogBudget>() : null;
+                var owner = catalog ? new CatalogPopulation(generator, coopLevel, generator.LevelParent,
+                    PhotonNetwork.CurrentRoom, PhotonNetwork.MasterClient?.ActorNumber ?? 0, raid, catalog) : null;
+                __result = Populate(__instance, __result, module, coopLevel, coopLevel?.ValuablePresets, owner);
+            }
         }
     }
 
     internal static IEnumerator UseStockPools(ValuableDirector director, IEnumerator routine) =>
         Populate(director, routine, null);
 
-    private static IEnumerator Populate(ValuableDirector director, IEnumerator routine, NativeRaidModule module)
+    private static IEnumerator Populate(ValuableDirector director, IEnumerator routine, NativeRaidModule module,
+        Level coopLevel = null, List<LevelValuables> stockPresets = null, CatalogPopulation catalog = null)
     {
+        if (!Preparing.Add(director))
+        {
+            (routine as IDisposable)?.Dispose();
+            yield break;
+        }
         try
         {
-            // The audited stock 0.5.2 iterator calculates the curves, discovers the native
+            if (catalog != null && !catalog.CanContinue(module)) yield break;
+            // The audited stock iterator calculates the curves, discovers the native
             // volumes, and yields PrefabsPrepare before selecting and spawning any item.
-            if (!routine.MoveNext())
+            if (!Prepare(routine, coopLevel, stockPresets))
                 throw new InvalidOperationException("The stock ValuableDirector skipped prefab preparation.");
             yield return routine.Current;
+            if (catalog != null)
+            {
+                if (!catalog.CanContinue(module)) yield break;
+                // Commit optional catalog items before the native iterator makes its ordinary picks.
+                module.SpawnCatalog(catalog.Budget.Spawn, duringOrdinarySetup: true);
+            }
             Type iterator = routine.GetType();
             var pools = ReadState<List<PrefabRef>[]>(iterator, routine, "_valuables");
             if (module)
             {
                 var maximums = ReadState<int[]>(iterator, routine, "_maxAmount");
                 var volumes = ReadState<List<ValuableVolume>[]>(iterator, routine, "_volumes");
-                int replayCount = module.TrenchReplayLoot ? SpawnReplaySamples(director, module, volumes, pools) : 0;
-                PlanPopulation(director, module, maximums, volumes, pools, replayCount);
+                PlanPopulation(director, module, maximums, volumes, pools, catalog?.Budget);
             }
             else
             {
-                Populating.Add(director, (null, pools, null, 0));
+                Populating.Add(director, (null, pools, null, null));
             }
 
             while (routine.MoveNext())
                 yield return routine.Current;
-            if (module && Populating.TryGetValue(director, out var selected))
-            {
-                int replayDollars = selected.ReplayCount * TrenchReplayLoot.Dollars;
-                Debug.Log($"[Contour4 Loot] seed={module.LootSeed}, actual={SpawnCount(director)}/{selected.Plan.Count + selected.ReplayCount}, " +
-                    $"value=${SpawnValue(director) * 1000f:F0}, target=${selected.Plan.Dollars + replayDollars}, " +
-                    $"forecast=${selected.Plan.ExpectedDollars + replayDollars}.");
-            }
+            if (module && Populating.TryGetValue(director, out var population))
+                Debug.Log($"[Contour4 Loot] seed={module.LootSeed}, actual={SpawnCount(director)}/{population.Plan.Count}, " +
+                    $"value=${SpawnValue(director) * 1000f:F0}, target=${population.Plan.Dollars}, forecast=${population.Plan.ExpectedDollars}.");
         }
         finally
         {
             RestoreFloorLimits(director);
             Populating.Remove(director);
+            Preparing.Remove(director);
             (routine as IDisposable)?.Dispose();
+        }
+    }
+
+    private static bool Prepare(IEnumerator routine, Level coopLevel, List<LevelValuables> stockPresets)
+    {
+        if (!coopLevel || ReferenceEquals(coopLevel.ValuablePresets, stockPresets))
+            return routine.MoveNext();
+
+        // The outer companion iterator restores its own replacement after we yield PrefabsPrepare.
+        var outerPresets = coopLevel.ValuablePresets;
+        coopLevel.ValuablePresets = stockPresets;
+        try { return routine.MoveNext(); }
+        finally
+        {
+            if (ReferenceEquals(coopLevel.ValuablePresets, stockPresets))
+                coopLevel.ValuablePresets = outerPresets;
         }
     }
 
@@ -140,37 +318,8 @@ internal static class NativeRaidLoot
         return (T)field.GetValue(routine);
     }
 
-    private static int SpawnReplaySamples(ValuableDirector director, NativeRaidModule module,
-        List<ValuableVolume>[] volumes, List<PrefabRef>[] pools)
-    {
-        if (!module.Loot.Values.Any(TrenchReplayLoot.InTrench)) return 0;
-        var sites = TrenchReplayLoot.Select(module.Loot.Values)
-            .Select(slot => module.Loot.Single(pair => pair.Value == slot).Key).ToArray();
-        if (sites.Any(site => !volumes[(int)site.VolumeType].Contains(site)))
-            throw new InvalidOperationException("The native director did not discover both trench replay sites.");
-        var prefab = pools[(int)RaidLootSize.Tiny].FirstOrDefault(reference => reference.Prefab &&
-            reference.Prefab.name == TrenchReplayLoot.Prefab);
-        if (prefab == null) throw new InvalidOperationException("The native trench replay goblet is unavailable.");
-
-        // Keep this room's test load identical in both modes, including its empty ordinary loot sites.
-        foreach (var category in volumes)
-            category.RemoveAll(volume => module.Loot.TryGetValue(volume, out var slot) && TrenchReplayLoot.InTrench(slot));
-        foreach (var site in sites)
-        {
-            var item = SpawnStockValuable.Invoke(director, new object[] { prefab, site }) as ValuableObject;
-            if (!item) throw new InvalidOperationException($"Failed to spawn the native trench sample at {site.name}.");
-            // SpawnValuable has initialized the stock object and counted its rolled value. Adjust both before the raid starts.
-            SpawnValue(director) += (TrenchReplayLoot.Dollars - (float)CurrentDollars.GetValue(item)) / 1000f;
-            CurrentDollars.SetValue(item, (float)TrenchReplayLoot.Dollars);
-            OriginalDollars.SetValue(item, (float)TrenchReplayLoot.Dollars);
-            Debug.Log($"[Contour4 Trench] Replay sample={item.name}, initial=${TrenchReplayLoot.Dollars}, " +
-                $"seed={module.LootSeed}, local={site.transform.localPosition:F3}.");
-        }
-        return sites.Length;
-    }
-
     private static void PlanPopulation(ValuableDirector director, NativeRaidModule module, int[] maximums,
-        List<ValuableVolume>[] volumes, List<PrefabRef>[] pools, int replayCount)
+        List<ValuableVolume>[] volumes, List<PrefabRef>[] pools, NativeRaidCatalogBudget catalog)
     {
         var candidates = new List<RaidLootBudget.Candidate>();
         var all = new List<ValuableVolume>();
@@ -183,11 +332,9 @@ internal static class NativeRaidLoot
         for (int type = 0; type < volumes.Length; type++)
         {
             // Resolve only stock/REPOLib-approved refs already prepared by the native iterator.
-            var values = pools[type].Select(prefab => prefab.Prefab)
-                .Where(prefab => prefab && prefab.TryGetComponent<ValuableObject>(out _))
-                .Select(prefab => prefab.GetComponent<ValuableObject>().valuePreset)
+            var values = pools[type].Select(Price)
                 .Where(preset => preset)
-                .Select(preset => (preset.valueMin + preset.valueMax) * .5f).ToArray();
+                .Select(ExpectedDollars).ToArray();
             if (values.Length == 0)
                 maximums[type] = 0;
             else
@@ -214,16 +361,22 @@ internal static class NativeRaidLoot
                     authoredSite ? authoredSite.Kind : LootSurfaceKind.Floor, sphereShell));
             }
         }
-        bool preparedCatalog = module.Loot.Values.Any(slot => slot.FloorId != null);
-        int replayDollars = replayCount * TrenchReplayLoot.Dollars;
-        var plan = RaidLootBudget.Select(candidates, maximums, Mathf.Max(0, MaximumCount(director) - replayCount),
-            Mathf.Max(0, Mathf.RoundToInt(MaximumValue(director) * 1000) - replayDollars), averageDollars, module.LootSeed, preparedCatalog);
+        bool preparedCatalog = GameManager.Multiplayer() || module.Loot.Values.Any(slot => slot.FloorId != null);
+        int stockDollars = Mathf.RoundToInt(MaximumValue(director) * 1000);
+        var plan = RaidLootBudget.Select(candidates, maximums, MaximumCount(director),
+            stockDollars, averageDollars, module.LootSeed, preparedCatalog,
+            catalog ? catalog.CommittedCount : 0, catalog ? catalog.CommittedDollars : null);
         var chosen = plan.Picks.Select(index => all[index]).ToLookup(volume => (int)volume.VolumeType);
         var equipmentFallbacks = new Dictionary<ValuableVolume, ValuableVolume>();
+        var prefabs = raid.Plan.IsCoop ? new Dictionary<ValuableVolume, PrefabRef>() : null;
+        var random = new System.Random(module.LootSeed ^ 0x1A4E723B);
+        if (prefabs != null) plan.ExpectedDollars = 0;
         for (int type = 0; type < volumes.Length; type++)
         {
             var ordinaryFirst = chosen[type].ToArray();
             var first = ReplaceWithEquipmentPockets(ordinaryFirst, volumes[type], pools[type], equipmentFallbacks, module.LootSeed);
+            if (prefabs != null)
+                plan.ExpectedDollars += AssignCoopPrefabs(first, pools[type], prefabs, equipmentFallbacks, random);
             maximums[type] = first.Length;
             // Native rare/cosmetic placement advances the same volume indices after this prefix slice.
             var rest = volumes[type].Except(ordinaryFirst).Where(volume => !IsEquipmentPocket(volume)).ToArray();
@@ -231,9 +384,10 @@ internal static class NativeRaidLoot
             volumes[type].AddRange(first);
             volumes[type].AddRange(rest);
         }
-        MaximumCount(director) = plan.Count + replayCount;
-        MaximumValue(director) = (plan.Dollars + replayDollars) / 1000.0f;
-        Populating.Add(director, (plan, pools, equipmentFallbacks, replayCount));
+        MaximumCount(director) = plan.Count;
+        MaximumValue(director) = plan.Dollars / 1000.0f;
+        Populating.Add(director, (plan, pools, equipmentFallbacks, prefabs));
+        string limits = string.Join("/", maximums);
         var firstFloor = plan.Picks.Select(index => all[index])
             .FirstOrDefault(volume => volume.TryGetComponent<RaidAuthoredLoot>(out var site) && site.Kind == LootSurfaceKind.Floor);
         if (firstFloor)
@@ -244,8 +398,47 @@ internal static class NativeRaidLoot
                 if (type != floorCategory) maximums[type] = 0;
             PendingFloor.Add(director, (firstFloor, maximums, originalLimits));
         }
-        Debug.Log($"[Contour4 Loot] seed={module.LootSeed}, candidates={all.Count + replayCount}, allocated={plan.Count + replayCount}, " +
-            $"capacity by size={string.Join("/", maximums)}, target=${plan.Dollars + replayDollars}.");
+        Debug.Log($"[Contour4 Loot] seed={module.LootSeed}, candidates={all.Count}, allocated={plan.Count}, " +
+            $"capacity by size={limits}, target=${plan.Dollars}, " +
+            $"stock=${stockDollars}, catalog={catalog?.PlannedCount ?? 0}/${catalog?.PlannedMaximumDollars ?? 0} maximum, " +
+            $"committed={catalog?.CommittedCount ?? 0}/${catalog?.CommittedDollars ?? 0}.");
+    }
+
+    private static Value Price(PrefabRef reference)
+    {
+        var prefab = reference?.Prefab;
+        return prefab && prefab.TryGetComponent<ValuableObject>(out var valuable) ? valuable.valuePreset : null;
+    }
+
+    private static float ExpectedDollars(Value price) => (price.valueMin + price.valueMax) * .5f;
+
+    private static int AssignCoopPrefabs(ValuableVolume[] volumes, List<PrefabRef> pool,
+        Dictionary<ValuableVolume, PrefabRef> assigned, Dictionary<ValuableVolume, ValuableVolume> equipmentFallbacks,
+        System.Random random)
+    {
+        if (volumes.Length == 0) return 0;
+        var options = pool.Where(prefab => Price(prefab))
+            .GroupBy(prefab => prefab.ResourcePath, StringComparer.Ordinal).Select(group => group.First())
+            .OrderBy(prefab => prefab.ResourcePath, StringComparer.Ordinal).OrderBy(_ => random.Next()).ToArray();
+        var uses = options.ToDictionary(prefab => prefab, _ => 0);
+        int expected = 0;
+        foreach (var volume in volumes)
+        {
+            var pick = Select(volume);
+            if (equipmentFallbacks.TryGetValue(volume, out var fallback))
+                Select(fallback);
+            if (pick == null) continue;
+            uses[pick]++;
+            expected += Mathf.RoundToInt(ExpectedDollars(Price(pick)));
+        }
+        return expected;
+
+        PrefabRef Select(ValuableVolume volume)
+        {
+            var selected = options.OrderBy(prefab => uses[prefab]).FirstOrDefault(prefab => Fits(volume, prefab));
+            if (selected != null) assigned[volume] = selected;
+            return selected;
+        }
     }
 
     private static ValuableVolume[] ReplaceWithEquipmentPockets(ValuableVolume[] ordinary,
@@ -310,21 +503,29 @@ internal static class NativeRaidLoot
     {
         private static bool Prefix(ValuableDirector __instance, ref PrefabRef __0, ref ValuableVolume __1)
         {
-            if (!__1.GetComponent<RaidAuthoredLoot>()) return true;
+            bool authored = __1.GetComponent<RaidAuthoredLoot>();
+            bool planned = Populating.TryGetValue(__instance, out var population);
+            if (planned && population.Prefabs != null && population.Prefabs.TryGetValue(__1, out var prefab))
+                __0 = prefab;
+            if (!authored) return true;
 
             Physics.SyncTransforms();
             if (Fits(__1, __0)) return true;
-            if (Populating.TryGetValue(__instance, out var population))
+            if (planned)
             {
                 var pool = population.Pools[(int)__1.VolumeType];
                 if (ChooseFittingPrefab(__1, pool, ref __0)) return true;
                 if (population.EquipmentFallbacks != null &&
-                    population.EquipmentFallbacks.TryGetValue(__1, out var fallback) &&
-                    ChooseFittingPrefab(fallback, pool, ref __0))
+                    population.EquipmentFallbacks.TryGetValue(__1, out var fallback))
                 {
-                    Debug.Log($"[Contour4 Loot] obstructed equipment pocket {__1.name}; using {fallback.name}.");
-                    __1 = fallback;
-                    return true;
+                    if (population.Prefabs != null && population.Prefabs.TryGetValue(fallback, out var fallbackPrefab))
+                        __0 = fallbackPrefab;
+                    if (ChooseFittingPrefab(fallback, pool, ref __0))
+                    {
+                        Debug.Log($"[Contour4 Loot] obstructed equipment pocket {__1.name}; using {fallback.name}.");
+                        __1 = fallback;
+                        return true;
+                    }
                 }
             }
             if (PendingFloor.TryGetValue(__instance, out var floor) && floor.Volume == __1)
@@ -349,10 +550,10 @@ internal static class NativeRaidLoot
                 return;
             if (IsEquipmentPocket(__1))
                 Debug.Log($"[Contour4 Loot] equipment spawn {__1.name}; prefab={__result.name}; position={__result.transform.position:F3}.");
-            NativeRaidGravity.TrackRibbonSpawn(__1, __result);
+            if (!GameManager.Multiplayer())
+                NativeRaidGravity.TrackRibbonSpawn(__1, __result);
             ref int maximum = ref MaximumCount(__instance);
-            maximum = population.ReplayCount + population.Plan.ContinueUntil(SpawnCount(__instance) - population.ReplayCount,
-                maximum - population.ReplayCount);
+            maximum = population.Plan.ContinueUntil(SpawnCount(__instance), maximum);
         }
     }
 }

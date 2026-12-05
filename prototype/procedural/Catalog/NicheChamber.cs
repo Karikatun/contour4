@@ -25,7 +25,7 @@ namespace Contour4.Procedural.Catalog
             var west = group.Door("hall-west", "hall", Pose(0, 0, 0, -Vector3.UnitX), Cargo.Cart);
             var east = group.Door("hall-east", "hall", Pose(length, 0, 0), Cargo.Cart);
             var portal = group.Door("hall-niche-portal", "hall", Pose(nicheX, 0, nicheNear, Vector3.UnitZ),
-                Cargo.Hand, DockUse.DoorPortal, Carry, 2.5f);
+                Cargo.Hand, DockUse.DoorPortal, Carry, RoomOpening.HandHeight);
             group.Wall("west-wall", west.Threshold, half, Height, west);
             group.Wall("east-wall", east.Threshold, half, Height, east);
             group.Wall("niche-wall", portal.Threshold, 3.75f, Height, portal);
@@ -63,7 +63,7 @@ namespace Contour4.Procedural.Catalog
             cell.Floor("floor", 0, 7.5f, 0, -3.75f, 3.75f);
             cell.Roof(0, 7.5f, Height, -3.75f, 3.75f);
             var portal = cell.Door("portal", "floor", Pose(0, 0, 0, -Vector3.UnitX),
-                Cargo.Hand, DockUse.DoorPortal, Carry, 2.5f);
+                Cargo.Hand, DockUse.DoorPortal, Carry, RoomOpening.HandHeight);
             var service = cell.Door("service", "floor", Pose(7.5f, 0, 0), Cargo.Cart);
             cell.RectangleWalls(0, 7.5f, 0, Height, -3.75f, 3.75f, west: portal, east: service);
             cell.Module.Landmarks.Add("service-dropoff", new Vector3(3.6f, 0, 0));

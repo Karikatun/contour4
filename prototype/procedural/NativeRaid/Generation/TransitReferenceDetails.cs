@@ -233,16 +233,6 @@ namespace Contour4.NativeRaid.Runtime
                         spacing - .26f, .116f, .009f);
                     Fill(batch, Shift(recess, 0, .044f), Ink.Plaster, spacing - .30f, .019f, .010f);
                 }
-
-                var roof = Surface(new Vector3(length / 2, GrayBuilder.Height, side * wall * .64f),
-                    Vector3.right, Vector3.down);
-                Fill(batch, roof, Ink.BlueSteel, .11f, length - 1.24f);
-                for (float station = 1.52f; station < length - 1.28f; station += 2.36f)
-                {
-                    var lamp = Shift(roof, 0, station - length / 2);
-                    Fill(batch, lamp, Ink.Rubber, .35f, .55f, .008f);
-                    Fill(batch, lamp, station < 2f ? Ink.WarmLens : Ink.CoolLens, .23f, .39f, .015f);
-                }
             }
         }
 
@@ -445,7 +435,6 @@ namespace Contour4.NativeRaid.Runtime
 
         private static void Sweep(Batch batch, IEnumerable<Block> geometry, params string[] prefixes)
         {
-            int roofIndex = 0;
             foreach (Block span in geometry)
             {
                 if (span.Vertices.Length != 8 ||
@@ -459,11 +448,6 @@ namespace Contour4.NativeRaid.Runtime
                 {
                     SpanStripe(batch, span, false, .237f, .287f, Ink.Conduit);
                     SpanStripe(batch, span, false, .282f, .294f, Ink.Rim, .005f);
-                    if (roofIndex++ % 5 < 2)
-                    {
-                        SpanStripe(batch, span, false, .723f, .793f, Ink.BlueSteel);
-                        SpanStripe(batch, span, false, .741f, .775f, Ink.CoolLens, .008f);
-                    }
                 }
             }
         }

@@ -20,21 +20,46 @@ namespace Contour4.NativeRaid.Runtime
         internal bool Authored { get; }
         internal bool Prepared => PreparedSurfaces != null;
         internal PreparedRaidSurfaces PreparedSurfaces { get; }
+        internal RaidQuotaBridgeTraversal QuotaBridge { get; }
+        internal RaidFloor RotaryFloor { get; }
         internal RaidGravityVolume GravityVolume { get; }
         internal IReadOnlyDictionary<string, Collider> CollidersById { get; }
-        internal IEnumerable<RaidFloor> Floors => PreparedSurfaces?.Floors ?? new[] { Floor };
+        internal IEnumerable<RaidFloor> Floors => PreparedSurfaces?.Floors ??
+            (QuotaBridge != null ? new[] { Floor, QuotaBridge.QuotaFloor } :
+                RotaryFloor != null ? new[] { Floor, RotaryFloor } : new[] { Floor });
         internal RaidFloor DockFloor(Dock dock) => PreparedSurfaces?.DockFloor(dock) ?? Floor;
+
+        internal BoxCollider[] RolledMapVolumeColliders(string floorId)
+        {
+            if (QuotaBridge == null) return Array.Empty<BoxCollider>();
+            var floor = Floors.SingleOrDefault(surface => surface.FloorId == floorId);
+            var node = floor == null ? null : Root.Find("Room volume/" + MapVolumeNodeName(floor));
+            return node ? node.GetComponents<BoxCollider>() : Array.Empty<BoxCollider>();
+        }
+
+        internal static string MapVolumeNodeName(RaidFloor floor) => floor.FloorId + " " + floor.IslandId;
 
         internal bool TryFloor(string id, out RaidFloor floor)
         {
             if (Prepared) return PreparedSurfaces.TryFloor(id, out floor);
+            if (RotaryFloor != null && id == RotaryFloor.FloorId)
+            {
+                floor = RotaryFloor;
+                return true;
+            }
+            if (QuotaBridge != null && id == RaidQuotaBridgeRoom.Dock)
+            {
+                floor = QuotaBridge.QuotaFloor;
+                return true;
+            }
             floor = Floor;
             return true;
         }
 
         internal BakedRoom(RaidPlan.Room plan, Transform root, RaidFloor floor,
             List<Collider> colliders, List<Bounds> floorBounds, bool authored,
-            Dictionary<string, Collider> collidersById = null, PreparedRaidSurfaces prepared = null)
+            Dictionary<string, Collider> collidersById = null, PreparedRaidSurfaces prepared = null,
+            RaidQuotaBridgeTraversal quotaBridge = null, RaidFloor rotaryFloor = null)
         {
             Plan = plan;
             Root = root;
@@ -44,7 +69,9 @@ namespace Contour4.NativeRaid.Runtime
             Authored = authored;
             CollidersById = collidersById;
             PreparedSurfaces = prepared;
-            if (plan.Module.Id != MobiusHall.Id && !SphericalChamber.IsVariant(plan.Module.Id))
+            QuotaBridge = quotaBridge;
+            RotaryFloor = rotaryFloor;
+            if (quotaBridge == null && plan.Module.Id != MobiusHall.Id && !SphericalChamber.IsVariant(plan.Module.Id))
                 GravityVolume = new RaidGravityVolume(this);
         }
     }
@@ -54,8 +81,14 @@ namespace Contour4.NativeRaid.Runtime
     {
         internal const float PortalSetback = 1.22f;
         internal static readonly RaidEnemyProfile Character = new(.35f, 1.9f, 1.4f, 5f, 14f, 100f, 5f, true, false);
+        internal const float StockPlayerRadius = .20f;
+        internal const float StockPlayerHeight = 1.70f;
         private const float PassageSetback = .97f;
         private readonly Dictionary<RaidPlan.Room, BakedRoom> rooms = new();
+        private readonly List<(BakedRoom Room, int Mask)> sphericalGravityRooms = new();
+        private readonly List<BakedRoom> mobiusGravityRooms = new();
+        private readonly List<PreparedRaidSurfaces> preparedGravityTurns = new();
+        private readonly List<RaidQuotaBridgeTraversal> quotaGravityBridges = new();
         private readonly List<Material> materials = new();
         private readonly List<Mesh> meshes = new();
         private RoomLighting roomLighting;
@@ -66,11 +99,14 @@ namespace Contour4.NativeRaid.Runtime
         private RoomLighting Lighting => roomLighting ??= new RoomLighting(materials, meshes);
         private readonly List<FreightFold> folds = new();
         private RaidPlan plan;
+        private OpeningCartSupport openingCartSupport;
         private RaidLayout layout;
         private RaidFloor[] branchFloors = Array.Empty<RaidFloor>();
         private NativeRaidPortal[] portals;
         private Action beforeClose;
+        internal Action BeforeRootDisable { private get; set; }
         private int solidMask;
+        private int worldMask;
         private (Material Floor, Material Wall) finishes;
         private Material terminalSteel, terminalAmber;
         internal RaidNavigationContext Context { get; private set; }
@@ -82,13 +118,24 @@ namespace Contour4.NativeRaid.Runtime
         internal RaidPlan.End? BranchEntrance => plan?.Branch?.Entrance;
         private Bounds ringGravityBounds;
         internal Action<Rigidbody> TrackRingActor { get; private set; }
+        private Func<Rigidbody, bool> ownsRingDoorwayActor;
+        private Func<Vector3, Vector3, Vector3?> ringWorldUp;
+        private RaidQuotaRotaryCabin networkRotaryCabin;
 
-        internal void BindRingGravity(Bounds reservation, Action<Rigidbody> trackActor)
+        internal void BindNetworkRotaryCabin(RaidQuotaRotaryCabin cabin) => networkRotaryCabin = cabin;
+
+        internal void BindRingGravity(Bounds reservation, Action<Rigidbody> trackActor,
+            Func<Vector3, Vector3, Vector3?> worldUp = null, Func<Rigidbody, bool> ownsDoorwayActor = null)
         {
             ringGravityBounds = reservation;
             ringGravityBounds.Expand(new Vector3(.4f, 8f, .4f));
             TrackRingActor = trackActor;
+            ringWorldUp = worldUp;
+            ownsRingDoorwayActor = ownsDoorwayActor;
         }
+
+        internal bool OwnsRingActor(Rigidbody actor, Vector3 center) =>
+            ownsRingDoorwayActor?.Invoke(actor) == true || ContainsRing(center);
 
         internal bool ContainsRing(Vector3 point)
         {
@@ -96,25 +143,38 @@ namespace Contour4.NativeRaid.Runtime
             // Plan reservation and the ring's soft margin are broader than walkable geometry.
             // A native floor or fold owns the overlap at the physical entrance.
             if (TryAmbientGravity(point, out _, out _) || MobiusRoomAt(point) != null ||
-                TrySphericalUp(point, Vector3.zero, out _, out _)) return false;
+                TrySphericalUp(point, Vector3.zero, out _, out _) || TryQuotaBridgeUp(point, out _)) return false;
             foreach (var fold in folds)
                 if (fold.TryUp(point, out _)) return false;
             return true;
         }
         internal BakedRoom Room(RaidPlan.Room room) => rooms[room];
 
+        internal static RaidPlan CreatePlan(int seed, Pose entrance, int completedLevels, RaidPrefabBranch branch,
+            Func<RaidPlan.Room, bool> canPrepare, bool rotaryQuota, bool coop)
+        {
+            var origin = new Pose(Vector3.zero, Quaternion.identity);
+            var candidate = completedLevels == 0
+                ? RaidPlan.GenerateCoop(seed, origin, completedLevels, canPrepare)
+                : RaidPlan.Generate(seed, origin, completedLevels, branch, MaintenanceTrench.Create,
+                    canPrepare: canPrepare, rotaryQuota: rotaryQuota);
+            candidate.Mount(entrance, coop);
+            return candidate;
+        }
+
         internal void Place(int seed, Pose entrance, int worldLayer, int obstacles, bool catalogSites = false,
             int completedLevels = 0, RaidPrefabBranch branch = null, RaidRoomPrefabs roomPrefabs = null,
-            bool rotaryQuota = false)
+            bool rotaryQuota = false, bool coop = false)
         {
             if (plan != null) throw new InvalidOperationException("The native raid module has already been placed.");
             bool CanPrepare(RaidPlan.Room room) => roomPrefabs != null && roomPrefabs.TryGetPrepared(room, out var prefab) && prefab;
 
-            var candidate = RaidPlan.Generate(seed, entrance, completedLevels, branch, MaintenanceTrench.Create,
-                canPrepare: CanPrepare, rotaryQuota: rotaryQuota);
+            var candidate = CreatePlan(seed, entrance, completedLevels, branch, CanPrepare, rotaryQuota, coop);
             var portalPairs = CollectPortalPairs(candidate, CanPrepare);
             plan = candidate;
-            solidMask = (1 << worldLayer) | obstacles;
+            details.UseSharedFloorFrame(entrance);
+            worldMask = 1 << worldLayer;
+            solidMask = worldMask | obstacles;
             RoomPrefabs = roomPrefabs;
             var shader = Shader.Find("Standard");
             if (!shader) throw new InvalidOperationException("The gray raid requires Unity's Standard shader.");
@@ -127,12 +187,12 @@ namespace Contour4.NativeRaid.Runtime
             {
                 if (roomPrefabs != null && roomPrefabs.TryGetPrepared(room, out var prepared))
                 {
-                    rooms.Add(room, PlacePrepared(room, worldLayer, prepared, catalogSites ? obstaclesMaterial : null, fitout));
+                    AddRoom(PlacePrepared(room, worldLayer, prepared, catalogSites ? obstaclesMaterial : null, fitout));
                     continue;
                 }
                 if (catalogSites) RaidCatalogSites.Dress(room.Module);
                 RaidLootSites.Dress(room.Module);
-                rooms.Add(room, PlaceRoom(room, worldLayer, floor, wall, shellDetails, obstaclesMaterial, sightStrips,
+                AddRoom(PlaceRoom(room, worldLayer, floor, wall, shellDetails, obstaclesMaterial, sightStrips,
                     roomPrefabs?.For(room), fitout));
             }
             foreach (var link in plan.Freight)
@@ -159,6 +219,32 @@ namespace Contour4.NativeRaid.Runtime
                 Lighting.Fold(fold);
                 details.Transit(root, geometry);
             }
+            // If a measured cart route has a smaller mouth than its mate, cover the spare
+            // shoulders and headroom on the wide side. The rolling surface stays flush.
+            FrameSocket(plan.Entrance, GrayBuilder.Wide, GrayBuilder.Height, worldLayer, wall);
+            foreach (var link in plan.Freight.Where(link => link.From.Room == plan.Entrance.Room))
+            {
+                var opening = link.Fold == null ? link.To.Dock.Opening : link.Fold.Module.Docks[0].Opening;
+                FrameSocket(link.From, opening.X, opening.Y, worldLayer, wall);
+            }
+            // Physical branches keep both catalog doors and use the smaller clear size at the seam.
+            foreach (var (from, to) in plan.HandPassages)
+            {
+                if (from.Dock.Opening == to.Dock.Opening) continue;
+                var narrow = from.Dock.Opening == RoomOpening.Hand ? from : to;
+                FrameSocket(narrow, RoomOpening.CartWidth, RoomOpening.CartHeight, worldLayer, wall);
+            }
+            var physicalPassages = plan.Passages;
+            var service = RaidServiceSeam.Find(physicalPassages);
+            if (service != null && !service.Install(transform, Room(service.Shaft.Room), Room(service.Cupboard.Room),
+                    fitout, worldLayer, meshes))
+                Debug.LogWarning($"[Contour4 Procedural] seed={plan.Seed}: service sleeve skipped; installed lintels differ from the dock profile.");
+            var freightSeam = RaidFreightSeam.Find(physicalPassages);
+            if (freightSeam != null && !freightSeam.Install(transform, Room(freightSeam.Dispatch.Room),
+                    Room(freightSeam.Storage.Room), fitout, worldLayer, meshes))
+                Debug.LogWarning($"[Contour4 Procedural] seed={plan.Seed}: freight sleeve skipped; installed shoulders differ from the dock profile.");
+            var seams = physicalPassages.Select(pair => (pair.Item1, pair.Item2,
+                PlaceFlushSupport(pair.Item1, Mathf.Min(pair.Item1.Dock.Opening.X, pair.Item2.Dock.Opening.X), worldLayer))).ToArray();
             Collider branchCollar = null;
             if (plan.Branch is { } selected)
             {
@@ -176,16 +262,16 @@ namespace Contour4.NativeRaid.Runtime
             foreach (var room in rooms.Values) bloodTraces.Apply(room);
 
             var passages = new List<RaidWalkPassage>();
-            foreach (var (from, to) in plan.Passages)
+            foreach (var (from, to, seam) in seams)
             {
                 // Narrow hand docks need extra depth before the eroded local navmesh starts.
                 bool hand = from.Dock.MaxCargo == Cargo.Hand || to.Dock.MaxCargo == Cargo.Hand;
                 float setback = hand ? 1.40f : PassageSetback;
                 float maximumLength = hand ? 3f : 2f;
                 passages.Add(new RaidWalkPassage(Room(from.Room).DockFloor(from.Dock), Room(to.Room).DockFloor(to.Dock),
-                    from.Pad(setback), to.Pad(setback), maximumLength));
+                    from.Pad(setback), to.Pad(setback), maximumLength, seam));
                 passages.Add(new RaidWalkPassage(Room(to.Room).DockFloor(to.Dock), Room(from.Room).DockFloor(from.Dock),
-                    to.Pad(setback), from.Pad(setback), maximumLength));
+                    to.Pad(setback), from.Pad(setback), maximumLength, seam));
             }
 
             var directions = new List<NativeRaidPortal>(portalPairs.Count * 2);
@@ -199,16 +285,19 @@ namespace Contour4.NativeRaid.Runtime
                 directions.Add(reverse);
                 links.Add(navigation);
             }
-            portals = directions.ToArray();
             var decks = rooms.Values.Where(room => room.Prepared)
                 .SelectMany(room => room.PreparedSurfaces.DeckPassages(solidMask)
                     .Concat(room.PreparedSurfaces.StairPassages(solidMask)))
+                .Concat(rooms.Values.Where(room => room.QuotaBridge != null)
+                    .SelectMany(room => room.QuotaBridge.DeckPassages()))
                 .Concat(folds.Where(fold => fold.Link != plan.RingLink).SelectMany(fold => fold.DeckPassages(
                     Room(fold.Link.From.Room).DockFloor(fold.Link.From.Dock),
                     Room(fold.Link.To.Room).DockFloor(fold.Link.To.Dock))));
             if (plan.Branch?.Descriptor.Navigation?.Invoke(BranchRoot, branchCollar) is { } branchNavigation)
             {
                 branchFloors = branchNavigation.Floors;
+                if (plan.IsCoop && plan.Branch.Value.Descriptor.NetworkPortals is { } networkPortals)
+                    directions.AddRange(networkPortals(BranchRoot, branchFloors));
                 decks = decks.Concat(branchNavigation.Decks);
                 links.AddRange(branchNavigation.Portals);
                 var link = plan.RingLink;
@@ -228,6 +317,7 @@ namespace Contour4.NativeRaid.Runtime
                     decks = decks.Concat(fold.DeckPassages(source, branchNavigation.Entrance, arrivalLead));
                 }
             }
+            portals = directions.ToArray();
             layout = new RaidLayout(rooms.Values.SelectMany(room => room.Floors).Concat(branchFloors), links, passages,
                 solidMask, new Vector3(16000, 0, 16000), .86f, 2.86f, decks);
         }
@@ -251,6 +341,46 @@ namespace Contour4.NativeRaid.Runtime
             if (count > RaidPlan.MaximumPortalPairs)
                 throw new InvalidOperationException($"Raid seed {plan.Seed} has {count} portal pairs (maximum {RaidPlan.MaximumPortalPairs}).");
             return pairs;
+        }
+
+        private void FrameSocket(RaidPlan.End dock, float mateWidth, float mateHeight, int layer, Material finish)
+        {
+            float width = dock.Dock.Opening.X, height = dock.Dock.Opening.Y;
+            if (width >= mateWidth && height >= mateHeight) return;
+            var frame = Child(transform, "Freight adapter " + dock.Room.Index + " " + dock.Dock.Id);
+            frame.SetPositionAndRotation(dock.Sill, Quaternion.LookRotation(dock.Outward, dock.Up));
+            float jamb = (mateWidth - width) / 2f;
+            if (jamb > 0)
+            {
+                float side = (width + jamb) / 2f;
+                Panel("Left jamb", -side, mateHeight / 2f, jamb, mateHeight);
+                Panel("Right jamb", side, mateHeight / 2f, jamb, mateHeight);
+            }
+            if (height < mateHeight) Panel("Header", 0, (height + mateHeight) / 2f, Mathf.Min(width, mateWidth), mateHeight - height);
+
+            void Panel(string name, float x, float y, float span, float rise)
+            {
+                var piece = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                piece.name = name;
+                piece.layer = layer;
+                piece.transform.SetParent(frame, false);
+                piece.transform.localPosition = new Vector3(x, y, .035f);
+                piece.transform.localScale = new Vector3(span, rise, .07f);
+                piece.GetComponent<Renderer>().sharedMaterial = finish;
+            }
+        }
+
+        private Collider PlaceFlushSupport(RaidPlan.End dock, float width, int layer)
+        {
+            const float thickness = .06f;
+            const float recess = .001f;
+            var seam = Child(transform, "Flush seam " + dock.Room.Index + " " + dock.Dock.Id);
+            seam.SetPositionAndRotation(dock.Sill, Quaternion.LookRotation(dock.Outward, dock.Up));
+            seam.gameObject.layer = layer;
+            var support = seam.gameObject.AddComponent<BoxCollider>();
+            support.center = new Vector3(0, -thickness / 2f - recess, 0);
+            support.size = new Vector3(width, thickness, .12f);
+            return support;
         }
 
         private Collider PlaceCollar(RaidPlan.End dock, float depth, int worldLayer, Material floor, Material wall)
@@ -284,15 +414,18 @@ namespace Contour4.NativeRaid.Runtime
             }
         }
 
+        internal bool CanActivateNavigation => isActiveAndEnabled &&
+            (RaidNavigation.Current == null || ReferenceEquals(RaidNavigation.Current, Context));
+
         internal void InstallNavigation(Action beforeClose = null)
         {
             if (Context != null) return;
             if (layout == null) throw new InvalidOperationException("Place the raid before installing navigation.");
             var navigation = gameObject.GetComponent<NavigationRuntime>() ?? gameObject.AddComponent<NavigationRuntime>();
-            navigation.Install(layout);
-            var context = new RaidNavigationContext(plan.Seed, navigation, rooms.Values.ToArray(), branchFloors, portals, solidMask);
             try
             {
+                navigation.Install(layout);
+                var context = new RaidNavigationContext(plan.Seed, navigation, rooms.Values.ToArray(), branchFloors, portals, solidMask);
                 RaidNavigation.Publish(context);
                 Context = context;
                 this.beforeClose = beforeClose;
@@ -305,61 +438,52 @@ namespace Contour4.NativeRaid.Runtime
         }
 
         internal bool TryPassPlayer(NativeRaidPortal portal, Vector3 feet, out Vector3 landing, Vector3? start = null,
-            float loadSetback = 0f)
-            => TryPassPlayer(Context?.Navigation, solidMask, portal, feet, out landing, start, loadSetback);
+            float loadSetback = 0f, Func<Vector3, Vector3, Vector3, RaidEnemyProfile, bool> travel = null,
+            Predicate<Vector3> hatchLanding = null, Predicate<Vector3> hatchGeometry = null)
+            => TryPassPlayer(Context?.Navigation, solidMask, portal, feet, out landing, start, loadSetback, travel, hatchLanding,
+                hatchGeometry);
 
         internal static bool TryPassPlayer(NavigationRuntime navigation, int mask, NativeRaidPortal portal, Vector3 feet,
-            out Vector3 landing, Vector3? start = null, float loadSetback = 0f)
+            out Vector3 landing, Vector3? start = null, float loadSetback = 0f,
+            Func<Vector3, Vector3, Vector3, RaidEnemyProfile, bool> travel = null, Predicate<Vector3> hatchLanding = null,
+            Predicate<Vector3> hatchGeometry = null)
         {
             landing = default;
             if (!navigation || !navigation.Ready || !portal.Entrance || !portal.Exit) return false;
             if (!portal.Door)
             {
-                if (!start.HasValue || !portal.Crossed(start.Value, feet, Character.Radius, Character.Height) ||
-                    !HasPortalSupport(portal.ExitFloor, portal.ExitPad, mask) ||
-                    !navigation.BodyClear(portal.ExitPad, portal.ExitFloor.Up, Character)) return false;
-                landing = portal.ExitPad;
-                return true;
+                if (!start.HasValue || (hatchLanding == null &&
+                    !portal.Crossed(start.Value, feet, StockPlayerRadius, StockPlayerHeight))) return false;
+                return portal.TryHatchLanding(portal.MapPoint(feet), out landing, candidate =>
+                    HasPortalSupport(portal.ExitFloor, candidate, mask) &&
+                    (hatchLanding?.Invoke(candidate) ?? navigation.BodyClear(candidate, portal.ExitFloor.Up, Character)),
+                    hatchGeometry);
             }
             var entrance = portal.Entrance;
             var exit = portal.Exit;
+            travel ??= navigation.BodyTravel;
             Vector3 up = portal.ExitFloor.Up;
             float depth = Vector3.Dot(feet - entrance.position, entrance.forward);
-            if (portal.DoorInset > 0)
-            {
-                if (depth < -portal.DoorInset - .001f) return false;
-                Vector3 thresholdPoint = portal.MapPoint(feet - entrance.forward * depth) - exit.forward * portal.DoorInset;
-                Vector3 arrival = thresholdPoint - exit.forward * (Mathf.Max(0, depth + portal.DoorInset) + .002f + loadSetback);
-                Vector3 runway = arrival - exit.forward * Mathf.Max(0, 1.05f - Vector3.Dot(exit.position - arrival, exit.forward));
-                Vector3 sillPoint = exit.position - exit.up * portal.HalfHeight;
-                Vector3 support = runway - up * Vector3.Dot(runway - sillPoint, up);
-                if (!HasPortalSupport(portal.ExitFloor, support, mask) ||
-                    !navigation.BodyTravel(thresholdPoint, arrival, up, Character) ||
-                    !navigation.BodyTravel(arrival, runway, up, Character)) return false;
-                landing = arrival;
-                return true;
-            }
-            if (depth < -.001f) return false;
-            Vector3 atDoor = feet - entrance.forward * depth;
+            float plane = portal.DoorCrossingDepth;
+            if (depth < plane - .001f) return false;
+            Vector3 atDoor = feet - entrance.forward * (depth - plane);
             if (start is Vector3 earlier)
             {
                 float previousDepth = Vector3.Dot(earlier - entrance.position, entrance.forward);
-                if (previousDepth < 0 && depth > 0)
-                    atDoor = Vector3.LerpUnclamped(earlier, feet, -previousDepth / (depth - previousDepth));
+                if (PortalMapping.TryCrossing(new Vector3(0, 0, previousDepth), new Vector3(0, 0, depth), plane, out float fraction))
+                    atDoor = Vector3.LerpUnclamped(earlier, feet, fraction);
             }
 
-            // Preserve lateral motion, height and the part of this physics step beyond the plane.
-            Vector3 mapped = portal.MapPoint(feet) - exit.forward * (Mathf.Max(0, .002f - depth) + loadSetback);
-            Vector3 threshold = portal.MapPoint(atDoor);
-            // Keep the exit runway clear without using its end as the player spawn point.
-            Vector3 clearance = mapped - exit.forward * Mathf.Max(0, 1.05f - depth - loadSetback);
+            // Preserve the mapped displacement for this step, including a diagonal approach.
+            Vector3 inset = exit.forward * (2f * plane);
+            Vector3 threshold = portal.MapPoint(atDoor) + inset;
+            Vector3 mapped = portal.MapPoint(feet) + inset -
+                exit.forward * (Mathf.Max(0, .002f - (depth - plane)) + loadSetback);
             Vector3 sill = exit.position - exit.up * portal.HalfHeight;
-            Vector3 floor = clearance - up * Vector3.Dot(clearance - sill, up);
+            Vector3 floor = mapped - up * Vector3.Dot(mapped - sill, up);
             if (!HasPortalSupport(portal.ExitFloor, floor, mask)) return false;
 
-            if (!navigation.BodyTravel(threshold, mapped, up, Character) ||
-                !navigation.BodyTravel(mapped, clearance, up, Character))
-                return false;
+            if (!travel(threshold, mapped, up, Character)) return false;
             landing = mapped;
             return true;
         }
@@ -397,7 +521,19 @@ namespace Contour4.NativeRaid.Runtime
             var authored = prefab ? AuthoredBlocks(root, room.Module) : null;
             var offlineParts = RoomLighting.OfflineFixtureParts(room.Module);
             bool bridge = room.Module.Id is RaidExtraction.StraightBridgeId or RaidExtraction.BentBridgeId;
-            if (bridge) bridgeVista ??= new ExtractionBridgeVista(floor.shader, materials, meshes);
+            bool rolled = RaidQuotaBridgeRoom.IsVariant(room.Module.Id);
+            bool rotary = room.Module.Id == RaidQuotaRotaryRoom.Id;
+            var rotaryRampFinish = rotary
+                ? NamedMaterial(floor.shader, new Color(.245f, .28f, .278f), "Quota ramp steel")
+                : null;
+            if (rotaryRampFinish)
+            {
+                rotaryRampFinish.SetFloat("_Metallic", .28f);
+                rotaryRampFinish.SetFloat("_Glossiness", .30f);
+            }
+            var rotarySupport = new List<Collider>();
+            var rolledParts = rolled ? new Dictionary<string, Collider>(StringComparer.Ordinal) : null;
+            if (bridge || rolled) bridgeVista ??= new ExtractionBridgeVista(floor.shader, materials, meshes);
             foreach (var block in room.Module.Geometry)
             {
                 if (block.Role == BlockRole.Free) continue;
@@ -416,6 +552,13 @@ namespace Contour4.NativeRaid.Runtime
                 var bounds = new Bounds((low + high) / 2, high - low);
                 Collider collider;
                 if (authored != null) collider = authored[block.Id];
+                else if (rotary && block.Id == RaidQuotaEntryVault.Ceiling)
+                    collider = PlacePiece(root, block, worldLayer, wall);
+                else if (rotary && block.Id is RaidQuotaRotaryRoom.NearRamp or RaidQuotaRotaryRoom.FarRamp)
+                    collider = PlacePiece(root, block, worldLayer, rotaryRampFinish);
+                else if (rolled && block.Role == BlockRole.Floor)
+                    collider = PlacePiece(root, block, worldLayer, block.Id == RaidQuotaBridgeRoom.Deck
+                        ? bridgeVista.EdgeSteel : floor);
                 else if (bridge && block.Id.StartsWith(RaidExtractionBridge.FastenerPrefix, StringComparison.Ordinal))
                 {
                     PlaceVisualPiece(root, block, worldLayer, bridgeVista.Fastener);
@@ -435,18 +578,6 @@ namespace Contour4.NativeRaid.Runtime
                     box.transform.SetParent(root, false);
                     box.transform.localPosition = bounds.center;
                     box.transform.localScale = bounds.size;
-                    if (room.Module.Id == RaidQuotaRotaryRoom.Id &&
-                        (block.Id == "approach-ramp-down" || block.Id == "approach-ramp-up"))
-                    {
-                        // Generic room placement uses an AABB; keep this ramp's true slope.
-                        Vector3 a = RaidPlan.Vector(block.Vertices[0]);
-                        Vector3 along = RaidPlan.Vector(block.Vertices[4]) - a;
-                        Vector3 up = RaidPlan.Vector(block.Vertices[1]) - a;
-                        Vector3 across = RaidPlan.Vector(block.Vertices[3]) - a;
-                        box.transform.localPosition = (a + RaidPlan.Vector(block.Vertices[6])) * .5f;
-                        box.transform.localRotation = Quaternion.LookRotation(across, up);
-                        box.transform.localScale = new Vector3(along.magnitude, up.magnitude, across.magnitude);
-                    }
                     box.GetComponent<Renderer>().sharedMaterial = block.Role switch
                     {
                         BlockRole.Floor => floor,
@@ -461,22 +592,41 @@ namespace Contour4.NativeRaid.Runtime
                 collider.gameObject.layer = worldLayer;
                 sightStrips.Apply(room.Module, block, bounds, collider.gameObject);
                 colliders.Add(collider);
+                rolledParts?.Add(block.Id, collider);
                 localGeometry.Add(bounds);
                 if (block.Role != BlockRole.Floor) continue;
+                if (rotary && block.Id is RaidQuotaRotaryRoom.LoadingDeck or RaidQuotaRotaryRoom.FarRamp)
+                {
+                    rotarySupport.Add(collider);
+                    continue;
+                }
                 support.Add(collider);
                 floorBounds.Add(new Bounds(new Vector3(bounds.center.x, bounds.max.y + .93f, bounds.center.z),
                     new Vector3(bounds.size.x + .02f, 2.10f, bounds.size.z + .02f)));
             }
+            if (rotary) DressRotaryStation(root, worldLayer, floor.shader);
             Collider cableSupport = fitout.Install(room.Module.Id, root, worldLayer, colliders);
             if (cableSupport) support.Add(cableSupport);
             Bounds volume = localGeometry[0];
             foreach (var block in localGeometry) volume.Encapsulate(block);
             Bounds bake = volume;
             bake.Expand(.20f);
-            var raidFloor = new RaidFloor($"{room.Module.Id}-{room.Index}", "ground", room.Module.Id,
+            var quota = rolled ? new RaidQuotaBridgeTraversal(room, root, colliders, rolledParts) : null;
+            var raidFloor = quota?.EntryFloor ?? new RaidFloor($"{room.Module.Id}-{room.Index}", "ground", room.Module.Id,
                 room.Frame, bake, colliders, support, root) { NarrowDeck = bridge };
             DressCappedTransit(room, root, worldLayer);
-            var baked = new BakedRoom(room, root, raidFloor, colliders, floorBounds, prefab);
+            RaidFloor rotaryFloor = null;
+            if (rotarySupport.Count != 0)
+            {
+                var loading = room.Module.Floors.Single(item => item.Id == RaidQuotaRotaryRoom.LoadingFloor);
+                var frame = Child(root, "Quota loading floor frame");
+                frame.SetLocalPositionAndRotation(RaidPlan.Vector(loading.Pose.Position),
+                    Quaternion.LookRotation(RaidPlan.Vector(loading.Pose.Forward), RaidPlan.Vector(loading.Pose.Up)));
+                rotaryFloor = new RaidFloor(raidFloor.RoomId, loading.Id, room.Module.Id, PoseOf(frame),
+                    RaidQuotaRotaryRoom.FarField, colliders, rotarySupport, frame);
+            }
+            var baked = new BakedRoom(room, root, raidFloor, colliders, floorBounds, prefab, rolledParts, quotaBridge: quota,
+                rotaryFloor: rotaryFloor);
             if (bridge)
             {
                 bool bent = room.Module.Id == RaidExtraction.BentBridgeId;
@@ -484,6 +634,8 @@ namespace Contour4.NativeRaid.Runtime
                 ExtractionBridgeLandingArt.Apply(root, bent, floor, bridgeVista.EdgeSteel, materials, meshes);
                 details.BridgeFinishes(baked);
             }
+            else if (rolled)
+                bridgeVista.ApplyRolled(root, room.Module.Id == RaidQuotaBridgeRoom.DirectId);
             else
             {
                 Lighting.Apply(room.Module, root, prefab);
@@ -530,6 +682,18 @@ namespace Contour4.NativeRaid.Runtime
                         part.gameObject.SetActive(false);
                         continue;
                     }
+                    // The shipped prepared asset has full ceiling plates. Replace both the mesh
+                    // and its collision with the catalog's exterior wall seam on this instance.
+                    bool replaceShaftOpening = shaft && (block.Id is "east-wall-left" or "east-wall-right" or
+                        "east-wall-sill" or "east-wall-lintel" or "upper-exit-plug");
+                    if (replaceShaftOpening || (room.Module.Id == OpposedChambers.TopToTop &&
+                        block.Id.StartsWith("common-plate-", StringComparison.Ordinal)))
+                    {
+                        Material finish = part.GetComponent<MeshRenderer>().sharedMaterial;
+                        RoomLighting.RemoveFixture(part.gameObject);
+                        part = PlacePiece(root, block, layer, finish);
+                        parts[block.Id] = part;
+                    }
                     part.gameObject.layer = layer;
                     if (shaft && part.TryGetComponent(out MeshRenderer renderer))
                     {
@@ -539,6 +703,7 @@ namespace Contour4.NativeRaid.Runtime
                     }
                     colliders.Add(part);
                 }
+                if (shaft) PlaceShaftStairSupports(room, root, parts, colliders, layer);
                 if (catalogMaterial)
                 {
                     int preparedBlocks = room.Module.Geometry.Count;
@@ -562,6 +727,31 @@ namespace Contour4.NativeRaid.Runtime
             {
                 if (Application.isPlaying) Object.Destroy(root.gameObject); else Object.DestroyImmediate(root.gameObject);
                 throw;
+            }
+        }
+
+        private void PlaceShaftStairSupports(RaidPlan.Room room, Transform root, Dictionary<string, Collider> parts,
+            List<Collider> colliders, int layer)
+        {
+            foreach (var (prefix, routeId) in new[] { ("lower-stair-", "first-flight"), ("upper-stair-", "second-flight") })
+            {
+                var route = room.Module.Routes.Single(route => route.Id == routeId);
+                var treads = room.Module.Geometry.Where(block => block.Id.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+                var width = treads[0].Bounds;
+                var start = route.Knots[1];
+                var end = route.Knots[^2];
+                float halfWidth = (width.Max.Z - width.Min.Z) * .5f;
+                var slope = Block.Span(prefix + "walking-surface", BlockRole.Floor, start, end,
+                    -GrayBuilder.Skirt, 0, -halfWidth, halfWidth);
+                Collider support = PlaceFoldCollider(root, slope.Id, layer, new[] { slope });
+                foreach (var tread in treads)
+                {
+                    Collider previous = parts[tread.Id];
+                    previous.enabled = false;
+                    colliders.Remove(previous);
+                    parts[tread.Id] = support;
+                }
+                colliders.Add(support);
             }
         }
 
@@ -637,15 +827,17 @@ namespace Contour4.NativeRaid.Runtime
             var bFloor = bRoom.DockFloor(b.Dock);
             RaidPortalKind aKind = KindOf(a.Dock), bKind = KindOf(b.Dock);
             bool doors = aKind == RaidPortalKind.Door && bKind == RaidPortalKind.Door;
-            bool allowsCart = doors && a.Dock.MaxCargo == Cargo.Cart && b.Dock.MaxCargo == Cargo.Cart;
+            if (doors && !a.Dock.FitsDoorPortal(b.Dock))
+                throw new InvalidOperationException($"{id}: mismatched room entrance profiles.");
+            bool freightRoute = a.Dock.MaxCargo == Cargo.Cart && b.Dock.MaxCargo == Cargo.Cart;
             var aPad = PlacePortalPad(a, aRoom, aFloor, aKind, mask);
             var bPad = PlacePortalPad(b, bRoom, bFloor, bKind, mask);
             // A compound door can open onto the other room's perpendicular deck before
             // the first aperture plane. Enter and leave one capsule radius inside the sill.
-            float inset = doors && !allowsCart && aRoom == bRoom ? Character.Radius + .04f : 0f;
-            var forward = new NativeRaidPortal(id + "-a", aFrame, bFrame, opening, aFloor, bFloor, allowsCart,
+            float inset = doors && !freightRoute && aRoom == bRoom ? Character.Radius + .04f : 0f;
+            var forward = new NativeRaidPortal(id + "-a", aFrame, bFrame, opening, aFloor, bFloor,
                 aKind, bKind, aPad, bPad, inset);
-            var reverse = new NativeRaidPortal(id + "-b", bFrame, aFrame, otherOpening, bFloor, aFloor, allowsCart,
+            var reverse = new NativeRaidPortal(id + "-b", bFrame, aFrame, otherOpening, bFloor, aFloor,
                 bKind, aKind, bPad, aPad, inset);
             var apertureA = new RaidAperture(aFloor, aKind, PoseOf(aFrame), opening, aPad.position, aFrame, inset);
             var apertureB = new RaidAperture(bFloor, bKind, PoseOf(bFrame), otherOpening, bPad.position, bFrame, inset);
@@ -715,6 +907,59 @@ namespace Contour4.NativeRaid.Runtime
             return material;
         }
 
+        private void DressRotaryStation(Transform root, int worldLayer, Shader shader)
+        {
+            var pieces = RaidQuotaRotaryFinish.Pieces(RaidQuotaRotaryRoom.TurnDegrees(plan.Seed));
+            foreach (var group in pieces.GroupBy(piece => piece.Finish))
+            {
+                var (color, metal, gloss, emission) = RaidQuotaRotaryFinish.Finish(group.Key);
+                var tint = new Color(color.X, color.Y, color.Z);
+                var material = NamedMaterial(shader, tint, "Quota station " + group.Key);
+                material.SetFloat("_Metallic", metal);
+                material.SetFloat("_Glossiness", gloss);
+                if (emission > 0)
+                {
+                    material.EnableKeyword("_EMISSION");
+                    material.SetColor("_EmissionColor", tint * emission);
+                }
+
+                var vertices = new List<System.Numerics.Vector3>();
+                var triangles = new List<int>();
+                foreach (var (piece, _) in group)
+                {
+                    int offset = vertices.Count;
+                    vertices.AddRange(piece.Vertices);
+                    triangles.AddRange(piece.Faces.Select(index => offset + index));
+                }
+                var block = Block.FromMesh("station-facing-" + group.Key, BlockRole.Fixture, vertices.ToArray(), triangles.ToArray());
+                PlaceVisualPiece(root, block, worldLayer, material);
+            }
+            foreach (var (piece, survey) in RaidQuotaEntryVault.FloorMarkings())
+            {
+                var pigment = survey ? new Color(.60f, .57f, .46f) : new Color(.64f, .48f, .26f);
+                var paint = NamedMaterial(shader, pigment, piece.Id);
+                paint.SetFloat("_Glossiness", .08f);
+                var stencil = PlaceVisualPiece(root, piece, worldLayer, paint);
+                stencil.GetComponent<MeshRenderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            }
+            foreach (var group in RaidQuotaEntryGuide.Pieces().GroupBy(part => part.Finish))
+            {
+                var pigment = RaidQuotaEntryGuide.Color(group.Key);
+                var tint = new Color(pigment.X, pigment.Y, pigment.Z);
+                var material = NamedMaterial(shader, tint, "Quota wall instruction " + group.Key);
+                material.SetFloat("_Glossiness", .14f);
+                bool stencil = group.Key is RaidQuotaEntryGuide.Ink.Cream or RaidQuotaEntryGuide.Ink.Amber or RaidQuotaEntryGuide.Ink.Green;
+                if (stencil)
+                {
+                    material.EnableKeyword("_EMISSION");
+                    material.SetColor("_EmissionColor", tint * .08f);
+                }
+                foreach (var (piece, _) in group)
+                    PlaceVisualPiece(root, piece, worldLayer, material).GetComponent<MeshRenderer>().shadowCastingMode =
+                        UnityEngine.Rendering.ShadowCastingMode.Off;
+            }
+        }
+
         private RaidInteriorFitout CreateFitout(Shader shader) =>
             new(NamedMaterial(shader, new Color(.24f, .34f, .34f), "Contour-4 fitout housing"),
                 NamedMaterial(shader, new Color(.28f, .39f, .43f), "Contour-4 fitout control housing"),
@@ -777,14 +1022,28 @@ namespace Contour4.NativeRaid.Runtime
         }
 
         internal bool TryPlayerUp(Vector3 point, Vector3 previousUp, out Vector3 up) =>
-            TrySphericalUp(point, previousUp, out up, out _) || TryUp(point, out up);
+            TrySphericalUp(point, previousUp, out up, out _) || TryUp(point, out up) || TryRingUp(point, previousUp, out up);
+
+        private void AddRoom(BakedRoom room)
+        {
+            rooms.Add(room.Plan, room);
+            if (room.Prepared && room.Plan.OpeningRoutes != null)
+                openingCartSupport = new OpeningCartSupport(room);
+            if (room.QuotaBridge != null) quotaGravityBridges.Add(room.QuotaBridge);
+            if (!room.Prepared) return;
+
+            string id = room.Plan.Module.Id;
+            int sphere = SphericalChamber.GetMask(id);
+            if (sphere != 0) sphericalGravityRooms.Add((room, sphere));
+            else if (room.PreparedSurfaces.Turns.Count != 0) preparedGravityTurns.Add(room.PreparedSurfaces);
+            if (id == MobiusHall.Id) mobiusGravityRooms.Add(room);
+        }
 
         internal bool TrySphericalUp(Vector3 point, Vector3 previousUp, out Vector3 up, out BakedRoom sphericalRoom)
         {
-            foreach (BakedRoom room in rooms.Values)
+            foreach (var (room, mask) in sphericalGravityRooms)
             {
-                int mask = SphericalChamber.GetMask(room.Plan.Module.Id);
-                if (!room.Prepared || mask == 0 || !room.PreparedSurfaces.Contains(point)) continue;
+                if (!room.PreparedSurfaces.Contains(point)) continue;
                 Vector3 local = room.Root.InverseTransformPoint(point);
                 Vector3 localUp = room.Root.InverseTransformDirection(previousUp);
                 if (!SphericalGravityField.TryUp(new System.Numerics.Vector3(local.x, local.y, local.z),
@@ -800,9 +1059,8 @@ namespace Contour4.NativeRaid.Runtime
 
         internal BakedRoom MobiusRoomAt(Vector3 point)
         {
-            foreach (BakedRoom room in rooms.Values)
+            foreach (BakedRoom room in mobiusGravityRooms)
             {
-                if (!room.Prepared || room.Plan.Module.Id != MobiusHall.Id) continue;
                 Vector3 local = room.Root.InverseTransformPoint(point);
                 if (Mathf.Abs(local.x) <= MobiusHall.HalfInteriorX + GrayBuilder.Skirt &&
                     Mathf.Abs(local.z) <= MobiusHall.HalfInteriorZ &&
@@ -812,8 +1070,23 @@ namespace Contour4.NativeRaid.Runtime
             return null;
         }
 
-        internal bool TryUp(Vector3 point, out Vector3 up, bool allowsHandOnly = true)
+        // On prepared turns, a body's probe must reach the structural deck even
+        // when its own collider or cargo is closer to the body origin.
+        internal bool TryActorUp(Vector3 point, bool allowsHandOnly, out Vector3 up) =>
+            (allowsHandOnly && TrySphericalUp(point, Vector3.zero, out up, out _)) ||
+            TryUp(point, out up, allowsHandOnly, worldMask) || TryRingUp(point, Vector3.zero, out up);
+
+        private bool TryRingUp(Vector3 point, Vector3 previousUp, out Vector3 up)
         {
+            var sampled = ringWorldUp?.Invoke(point, previousUp);
+            up = sampled.GetValueOrDefault();
+            return sampled.HasValue;
+        }
+
+        internal bool TryUp(Vector3 point, out Vector3 up, bool allowsHandOnly = true, int? turnSupportMask = null)
+        {
+            if (networkRotaryCabin && networkRotaryCabin.TryCabinOrDockUp(point, out up)) return true;
+            if (!allowsHandOnly && openingCartSupport != null && openingCartSupport.TryUp(point, worldMask, out up)) return true;
             if (MobiusRoomAt(point) is { } mobius)
             {
                 up = allowsHandOnly && MobiusWalk.TryFieldUp(mobius.Root, point, out var ribbonUp)
@@ -823,18 +1096,16 @@ namespace Contour4.NativeRaid.Runtime
             }
             foreach (var fold in folds)
                 if (fold.TryUp(point, out up)) return true;
+            if (TryQuotaBridgeUp(point, out up)) return true;
 
             bool ambient = TryAmbientGravity(point, out up, out float nearestSupport);
             bool supportedTurn = false;
-            foreach (var room in rooms.Values)
+            foreach (var surfaces in preparedGravityTurns)
             {
-                // Sphere route knots are for navigation. The deck and shell
-                // fields alone determine its physical gravity.
-                if (!room.Prepared || SphericalChamber.IsVariant(room.Plan.Module.Id) ||
-                    !room.PreparedSurfaces.Contains(point)) continue;
-                foreach (var turn in room.PreparedSurfaces.Turns)
+                if (!surfaces.Contains(point)) continue;
+                foreach (var turn in surfaces.Turns)
                 {
-                    if (!turn.TryUp(point, solidMask, allowsHandOnly, out var rotated, out float depth) ||
+                    if (!turn.TryUp(point, turnSupportMask ?? solidMask, allowsHandOnly, out var rotated, out float depth) ||
                         depth > nearestSupport + .02f) continue;
                     nearestSupport = depth;
                     up = rotated;
@@ -842,7 +1113,17 @@ namespace Contour4.NativeRaid.Runtime
                 }
             }
             if (supportedTurn || ambient) return true;
-            return TryGetComponent(out RaidRoomInteractions mechanisms) && mechanisms.TryShaftUp(point, out up);
+            return (TryGetComponent(out RaidRoomInteractions mechanisms) && mechanisms.TryShaftUp(point, out up)) ||
+                (networkRotaryCabin && networkRotaryCabin.TryRoomUp(point, out up));
+        }
+
+        internal bool TryQuotaBridgeUp(Vector3 point, out Vector3 up, bool bridgeOnly = false)
+        {
+            foreach (var quota in quotaGravityBridges)
+                if (bridgeOnly ? quota.TryBridgeUp(point, out up) : quota.TryUp(point, out up))
+                    return true;
+            up = default;
+            return false;
         }
 
         private bool TryAmbientGravity(Vector3 point, out Vector3 up, out float distance)
@@ -850,9 +1131,11 @@ namespace Contour4.NativeRaid.Runtime
             distance = float.PositiveInfinity;
             up = default;
             int ownerIndex = int.MaxValue;
+            Vector3 stagePoint = transform.InverseTransformPoint(point);
             foreach (BakedRoom room in rooms.Values)
             {
-                if (room.GravityVolume == null || !room.GravityVolume.TryFloor(point, out var floor, out float depth) ||
+                var volume = room.GravityVolume;
+                if (volume == null || !volume.MightContain(stagePoint) || !volume.TryFloor(point, out var floor, out float depth) ||
                     depth > distance || depth == distance && room.Plan.Index >= ownerIndex) continue;
                 distance = depth;
                 ownerIndex = room.Plan.Index;
@@ -891,7 +1174,14 @@ namespace Contour4.NativeRaid.Runtime
             }
         }
 
-        private void OnDisable() => ReleaseNavigation();
+        private void OnDisable()
+        {
+            try
+            {
+                if (!gameObject.activeInHierarchy) BeforeRootDisable?.Invoke();
+            }
+            finally { ReleaseNavigation(); }
+        }
 
         private void OnDestroy()
         {

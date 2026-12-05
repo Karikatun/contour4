@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 
@@ -15,6 +16,7 @@ internal sealed class RingMap : MonoBehaviour
     private static readonly Color32 Door = new(242, 193, 98, 255);
     private static readonly Color32 UnknownFill = new(3, 12, 10, 255);
     private static readonly Color32 UnknownMark = new(52, 217, 82, 255);
+    private static readonly Color32 Backtrack = new(172, 243, 142, 255);
     private static readonly string[] QuestionMark =
     {
         " ##### ", "##   ##", "     ##", "   ### ", "  ##   ", "  ##   ", "       ", "  ##   ", "  ##   "
@@ -29,17 +31,23 @@ internal sealed class RingMap : MonoBehaviour
     private Color32[] basePixels;
     private Color32[] pixels;
     private Transform[] flatRooms;
+    private Func<int, Vector3, Vector2> project;
     private MeshRenderer display;
     private Material original;
     private Material material;
     private float nextTick;
     private bool[] exploredRooms;
     private readonly bool[] exploredBridges = new bool[2];
+    private readonly HashSet<PortalEnd> exploredHatches = new();
+    private Vector3[] backtrack;
+
+    private static MeshRenderer HandheldDisplay => MapToolController.instance ? MapToolController.instance.DisplayMesh : null;
 
     internal void Initialize(RingRuntime runtime)
     {
         ring = runtime;
         flatRooms = ring.Rooms.Select(room => ring.Ring.Find("Map positions/" + room.name)).ToArray();
+        project = Project;
         texture = new Texture2D(Width, Height, TextureFormat.RGBA32, false) { name = "Contour-4 planar map" };
         texture.filterMode = FilterMode.Point;
         texture.wrapMode = TextureWrapMode.Clamp;
@@ -53,31 +61,79 @@ internal sealed class RingMap : MonoBehaviour
 
     private void LateUpdate()
     {
-        if (!texture || Time.unscaledTime < nextTick)
-            return;
-        nextTick = Time.unscaledTime + .075f;
-
         var controller = NativeMapPlayer.PlayingController(LevelGenerator.Instance);
-        if (!controller ||
-            !ring.TryMapPoint(controller.rb.position, Project, out var point, out int room, out int bridge))
+        if (!texture || !controller || RingRuntime.Active != ring)
         {
             BindDisplay(null);
             return;
         }
+        Vector3 position = controller.rb.position;
+        if (!ring.TryMapPoint(position, project, out var point, out int room, out int bridge))
+        {
+            BindDisplay(null);
+            nextTick = 0f;
+            return;
+        }
 
         // The native handheld can stay hidden while the player explores the Ring.
-        if (room >= 0 ? Reveal(exploredRooms, room) : Reveal(exploredBridges, bridge))
+        bool changed = room >= 0 ? Reveal(exploredRooms, room) : Reveal(exploredBridges, bridge);
+        if (room >= 0)
+        {
+            foreach (var portal in ring.Portals)
+            {
+                changed |= RevealHatch(portal.A, ring.Rooms[room], position);
+                changed |= RevealHatch(portal.B, ring.Rooms[room], position);
+            }
+        }
+        if (changed)
             PaintPlan();
 
-        Array.Copy(basePixels, pixels, pixels.Length);
-        PutDisc(pixels, Pixel(point), 4, new Color32(225, 255, 225, 255));
-        PutDisc(pixels, Pixel(point), 2, new Color32(57, 232, 128, 255));
-        texture.SetPixels32(pixels);
-        texture.Apply(false);
-
-        var tool = MapToolController.instance;
-        BindDisplay(tool ? tool.DisplayMesh : null);
+        if (changed || Time.unscaledTime >= nextTick)
+        {
+            nextTick = Time.unscaledTime + .075f;
+            Array.Copy(basePixels, pixels, pixels.Length);
+            PaintBacktrack();
+            PutDisc(pixels, Pixel(point), 4, new Color32(225, 255, 225, 255));
+            PutDisc(pixels, Pixel(point), 2, new Color32(57, 232, 128, 255));
+            texture.SetPixels32(pixels);
+            texture.Apply(false);
+        }
+        BindDisplay(HandheldDisplay);
     }
+
+    internal bool DrawsAt(Vector3 position) => isActiveAndEnabled && texture && HandheldDisplay &&
+        ring.TryMapPoint(position, project, out _, out _, out _);
+
+    internal void SetBacktrack(Vector3[] route)
+    {
+        if (backtrack == route) return;
+        backtrack = route;
+        nextTick = 0f;
+    }
+
+    private void PaintBacktrack()
+    {
+        if (backtrack == null) return;
+        foreach (Vector3 waypoint in backtrack)
+        {
+            // Draw the known prefix up to the next unvisited area or the stock truck.
+            if (!ring.TryMapPoint(waypoint, project, out var point, out int room, out int bridge) ||
+                !(room >= 0 ? exploredRooms[room] : exploredBridges[bridge])) break;
+            PutDisc(pixels, Pixel(point), 1, Backtrack);
+        }
+    }
+
+    private bool RevealHatch(PortalEnd mouth, Transform room, Vector3 position)
+    {
+        if (!mouth.Upper || mouth.Room != room || exploredHatches.Contains(mouth)) return false;
+        Vector3 local = Quaternion.Inverse(mouth.Orientation) * (position - mouth.Center);
+        return CanDiscoverHatch(local.x, local.y, local.z, mouth.Width * .5f, mouth.Height * .5f) &&
+            exploredHatches.Add(mouth);
+    }
+
+    // Match the discovery volume of a procedural aperture, in the authored hatch frame.
+    private static bool CanDiscoverHatch(float across, float lengthwise, float normal, float halfWidth, float halfLength) =>
+        normal >= -1.8f && normal <= .25f && Math.Abs(across) <= halfWidth && Math.Abs(lengthwise) <= halfLength + .12f;
 
     private static bool Reveal(bool[] explored, int index)
     {
@@ -130,17 +186,16 @@ internal sealed class RingMap : MonoBehaviour
 
     private void PaintDoor(PortalEnd mouth)
     {
-        // The upper route is omitted from the authored map.
         int room = Array.IndexOf(ring.Rooms, mouth.Room);
-        if (mouth.Upper || !exploredRooms[room])
+        if (mouth.Upper ? !exploredHatches.Contains(mouth) : !exploredRooms[room])
             return;
 
         Vector3 local = mouth.Room.InverseTransformPoint(mouth.Marker.position);
         // The flat layout puts paired door ends on a shared boundary.
         // Inset each mark so its own room can reveal it independently.
-        Vector3 inward = mouth.Room.InverseTransformDirection(-mouth.Marker.forward);
+        Vector3 inward = mouth.Upper ? Vector3.zero : mouth.Room.InverseTransformDirection(-mouth.Marker.forward);
         Vector2 center = Project(room, local + inward);
-        Vector3 tangent = mouth.Room.InverseTransformDirection(mouth.Marker.right) * 1.85f;
+        Vector3 tangent = mouth.Room.InverseTransformVector(mouth.Orientation * Vector3.right * (mouth.Width * .5f));
         Vector2 halfWidth = Ground(flatRooms[room].localRotation * tangent);
         PaintLine(basePixels, center - halfWidth, center + halfWidth, Door, 2);
     }
@@ -163,9 +218,10 @@ internal sealed class RingMap : MonoBehaviour
         display.sharedMaterial = material;
     }
 
+    private void OnDisable() => BindDisplay(null);
+
     private void OnDestroy()
     {
-        BindDisplay(null);
         if (material)
             Destroy(material);
         if (texture)

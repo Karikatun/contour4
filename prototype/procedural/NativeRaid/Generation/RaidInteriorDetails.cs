@@ -13,10 +13,13 @@ namespace Contour4.NativeRaid.Runtime
     {
         internal const string ObjectName = "Institute surface details";
         private enum Design { Service, Controls, Storage, Safety, Dispatch }
-        private enum Ink { Plate, Rim, Letter, Amber, Teal, Rubber, BlueSteel, Plaster, Olive, Tile, Conduit, CoolLens, WarmLens }
+        private enum Ink { Plate, Rim, Letter, Amber, Teal, Rubber, BlueSteel, Plaster, Olive, Tile, Conduit, CoolLens, WarmLens, RailLens }
         private readonly List<Material> materials = new();
         private readonly List<Mesh> meshes = new();
         private readonly RoomSurfaceWear wear = new();
+
+        internal void UseSharedFloorFrame(Pose entrance) =>
+            wear.UseSharedFloorFrame(Matrix4x4.TRS(entrance.position, entrance.rotation, Vector3.one).inverse);
 
         // These are original stencil glyphs. The plate stays readable without a font asset.
         private static readonly Dictionary<char, string> Stencil = new()
@@ -125,7 +128,7 @@ namespace Contour4.NativeRaid.Runtime
         internal void Transit(Transform root, IEnumerable<Block> geometry)
         {
             var batch = new Batch();
-            MarkRails(batch, geometry);
+            MarkRails(batch, geometry, freight: true);
             Sweep(batch, geometry, "bridge-", "freight-turn-");
             Install(root, batch);
             wear.Apply(root, root.name, geometry);
@@ -213,16 +216,18 @@ namespace Contour4.NativeRaid.Runtime
             PaintedRoomWalls.Projection.Flat(new PaintedRoomWalls.Frame(Vector3.up * elevation,
                 Vector3.up, Vector3.right), bounds.size);
 
-        internal void StartBay(Transform root, bool serviceBay, float insideWall, float height,
+        internal void StartBay(Transform root, bool serviceBay, float insideLeft, float insideRight, float height,
             Vector2 stationOpening, Vector2 truckOpening, float depth, float wallThickness)
         {
+            // Apron forward is +Z. The raid's entrance frame runs inward along +X.
+            wear.UseSharedFloorFrame(Matrix4x4.Rotate(Quaternion.Euler(0, 90f, 0)) * root.worldToLocalMatrix);
             var batch = new Batch();
-            var plate = new Face(new Vector3(-insideWall, 1.59f, -4.40f),
+            var plate = new Face(new Vector3(insideLeft, 1.59f, -4.40f),
                 Vector3.forward, Vector3.up, Vector3.right, 2.1f, 1.25f);
             Plate(batch, plate, serviceBay ? "SRV" : "PRS", serviceBay ? Design.Service : Design.Controls);
             ServiceStrip(batch, plate, Design.Dispatch);
             float panelHeight = Mathf.Min(height - .65f, 2.1f);
-            var panel = new Face(new Vector3(insideWall, panelHeight, -3.25f),
+            var panel = new Face(new Vector3(insideRight, panelHeight, -3.25f),
                 Vector3.back, Vector3.up, Vector3.left, 1.4f, .92f);
             Equipment(batch, panel, serviceBay ? Design.Service : Design.Controls);
             ShuttleApron(batch, serviceBay, stationOpening, truckOpening, depth, wallThickness);
@@ -248,6 +253,8 @@ namespace Contour4.NativeRaid.Runtime
             "sample-storage-narrow" => ("ST2", Design.Storage),
             "sample-receiving" => ("IN", Design.Dispatch),
             "freight-dispatch" => ("OUT", Design.Dispatch),
+            FreightServiceRoom.Sorting => ("SRT", Design.Dispatch),
+            FreightServiceRoom.Loading => ("LDG", Design.Dispatch),
             "elbow-corridor" => ("C02", Design.Service),
             "straight-corridor-long" => ("C03", Design.Service),
             "straight-corridor-short" => ("C01", Design.Service),
@@ -463,13 +470,17 @@ namespace Contour4.NativeRaid.Runtime
                 batch.Rect(strip, Ink.Rim, position - .017f, -.5f, position + .017f, .5f, .002f);
         }
 
-        private static void MarkRails(Batch batch, IEnumerable<Block> geometry)
+        private static void MarkRails(Batch batch, IEnumerable<Block> geometry, bool freight = false)
         {
             // Each band is painted within its actual inner shell triangle, including on a twisted rail.
             var rails = geometry.Where(block => block.Role == BlockRole.Shell && block.Vertices.Length == 8 &&
                 (block.Id.EndsWith("-left", StringComparison.Ordinal) || block.Id.EndsWith("-right", StringComparison.Ordinal)))
                 .ToArray();
-            int stride = Mathf.Max(1, Mathf.CeilToInt(rails.Length / 24f));
+            // The short freight bends have open bridge rails. Each segment on both
+            // sides has a small lens; keep the painted accents on enclosed passages.
+            bool lit = freight && rails.Length != 0 && rails[0].Id.StartsWith("bridge-", StringComparison.Ordinal);
+            Ink insert = lit ? Ink.RailLens : Ink.Amber;
+            int stride = lit ? 1 : Mathf.Max(1, Mathf.CeilToInt(rails.Length / 24f));
             for (int index = 0; index < rails.Length; index += stride)
             {
                 var rail = rails[index];
@@ -483,7 +494,7 @@ namespace Contour4.NativeRaid.Runtime
                 if (rise < .08f || along.sqrMagnitude < .0025f) continue;
                 float high = Mathf.Min(.86f, .52f + .16f / rise);
                 batch.SurfaceBand(bottom, up, along, normal, .08f, .40f, .52f, high, Ink.Plate);
-                batch.SurfaceBand(bottom, up, along, normal, .12f, .35f, .54f, high - .018f, Ink.Amber, .001f);
+                batch.SurfaceBand(bottom, up, along, normal, .12f, .35f, .54f, high - .018f, insert, .001f);
             }
         }
         private void Install(Transform root, Batch batch)
@@ -505,6 +516,7 @@ namespace Contour4.NativeRaid.Runtime
                 AddMaterial(shader, "service conduit", new Color(.24f, .22f, .19f));
                 AddMaterial(shader, "cold opal lens", new Color(.69f, .86f, .87f), .52f);
                 AddMaterial(shader, "warm opal lens", new Color(.93f, .71f, .43f), .50f);
+                AddMaterial(shader, "amber rail lens", new Color(.86f, .55f, .20f), .38f);
             }
 
             var used = batch.Indices.Select((indices, index) => (indices, index))
@@ -606,7 +618,7 @@ namespace Contour4.NativeRaid.Runtime
         {
             internal readonly List<Vector3> Vertices = new();
             internal readonly List<Vector3> Normals = new();
-            internal readonly List<int>[] Indices = Enumerable.Range(0, (int)Ink.WarmLens + 1)
+            internal readonly List<int>[] Indices = Enumerable.Range(0, (int)Ink.RailLens + 1)
                 .Select(_ => new List<int>()).ToArray();
 
             internal void Rect(Face face, Ink ink, float x, float y, float endX, float endY, float offset = 0) =>

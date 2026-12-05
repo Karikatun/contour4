@@ -38,11 +38,15 @@ namespace Contour4.NativeRaid.Runtime
             switch (module)
             {
                 case "freight-dispatch": Dispatch(New("Timber dispatch desk and pendant"), colliders); break;
+                case FreightServiceRoom.Sorting: FreightScale(New("Freight weighing deck and readout")); break;
+                case FreightServiceRoom.Loading: LoadingDeck(New("Raised dock edge markers")); break;
                 case "sample-receiving": Receiving(New("Glazed sample analyzer"), room, colliders); break;
                 case "sample-storage": Storage(New("Deep cassette archive"), false, colliders); break;
                 case "sample-storage-narrow": Storage(New("Deep cassette archive"), true, colliders); break;
                 case "instrument-service": Service(New("Instrument repair bench"), room, colliders); break;
-                case "calibration-sector": Calibration(New("Calibration exciter and analog instruments")); break;
+                case "calibration-sector":
+                    Refinish(colliders, Finish.Graphite, "calibration-stand", "calibration-isolated-regulator-rack");
+                    Calibration(New("Calibration exciter and analog instruments")); break;
                 case "observation-lab": Observation(New("Glazed observation gallery"), false, "", colliders); break;
                 case "observation-lab-broken-floor": Observation(New("Observation gallery and damaged test bay"), true, "", colliders); break;
                 case "gallery-chamber":
@@ -314,6 +318,22 @@ namespace Contour4.NativeRaid.Runtime
         private void Dispatch(Batch model, IReadOnlyList<Collider> colliders)
         {
             Refinish(colliders, Finish.Wood, "freight-dispatch-dispatch-desk-top");
+            Refinish(colliders, Finish.Graphite, "freight-dispatch-outbound-manifest-bin");
+            // The raised top remains the parcel/loot support.  The sides identify
+            // it as a sorting cabinet, visible from both the aisle and room entry.
+            foreach (float x in new[] { 7.69f, 8.61f })
+            {
+                model.Box(Finish.Teal, x, .57f, -2.337f, .84f, 1.00f, .025f);
+                for (int row = 0; row < 3; row++)
+                {
+                    float y = .28f + row * .28f;
+                    model.Box(Finish.Edge, x, y, -2.318f, .72f, .035f, .012f);
+                    model.Box(Finish.Graphite, x, y + .08f, -2.308f, .24f, .035f, .010f);
+                }
+            }
+            model.Box(Finish.Enamel, 7.187f, .74f, -3.05f, .025f, .60f, 1.14f);
+            foreach (float z in new[] { -3.40f, -3.05f, -2.70f })
+                model.Box(Finish.Graphite, 7.168f, .74f, z, .012f, .40f, .25f);
             Refinish(colliders, null, "freight-dispatch-dispatch-desk-instrument", "freight-dispatch-dispatch-desk-screen",
                 "freight-dispatch-dispatch-task-light-housing");
             model.Box(Finish.WoodEdge, 4.18f, .965f, -2.998f, 2.32f, .053f, .045f);
@@ -481,6 +501,28 @@ namespace Contour4.NativeRaid.Runtime
                 float center = face * (2.70f + inner) / 2;
                 float depth = 2.70f - inner;
                 model.Box(Finish.Teal, 8.50f, 1.17f, face * (inner + .055f), 3.28f, 2.28f, .11f);
+                // Labelled rear panels make the archive racks legible from the
+                // central aisle while keeping the low shelter bay unobstructed.
+                foreach (float x in new[] { 7.39f, 8.50f, 9.61f })
+                {
+                    float back = face * (inner - .008f);
+                    model.Box(Finish.Graphite, x, 1.44f, back, .92f, 1.38f, .016f);
+                    model.Box(Finish.Teal, x, 1.44f, back - face * .012f, .82f, 1.27f, .010f);
+                    model.Box(Finish.Enamel, x, 1.78f, back - face * .019f, .55f, .13f, .008f);
+                    for (int line = 0; line < 3; line++)
+                        model.Box(Finish.Graphite, x, 1.15f + line * .10f,
+                            back - face * .020f, .58f, .035f, .008f);
+                }
+                foreach (int end in new[] { -1, 1 })
+                {
+                    float x = end < 0 ? 6.786f : 10.214f;
+                    model.Box(Finish.Graphite, x, 1.47f, center, .016f, 1.45f, depth - .15f);
+                    model.Box(Finish.Teal, x + end * .012f, 1.47f, center, .010f, 1.32f, depth - .25f);
+                    model.Box(Finish.Enamel, x + end * .019f, 1.79f, center, .008f, .14f, (depth - .25f) * .58f);
+                    for (int line = 0; line < 3; line++)
+                        model.Box(Finish.Graphite, x + end * .020f, 1.12f + line * .10f,
+                            center, .008f, .035f, (depth - .25f) * .65f);
+                }
                 foreach (float x in new[] { 6.854f, 7.933f, 9.067f, 10.146f })
                 {
                     float bottom = x + .052f > left && x - .052f < right ? height : .005f;
@@ -570,6 +612,34 @@ namespace Contour4.NativeRaid.Runtime
             Refinish(colliders, Finish.Wood, "instrument-service-inspection-bench-top");
             Refinish(colliders, Finish.Teal, "instrument-service-probe-test-rig");
             Refinish(colliders, null, "instrument-service-probe-rig-indication");
+            // The meter side faces the main work aisle; the open repair panel on
+            // the opposite end remains accessible and the loot top stays clear.
+            model.Box(Finish.Graphite, 7.57f, .72f, 2.882f, 1.48f, 1.18f, .025f);
+            foreach (float x in new[] { 7.08f, 7.57f, 8.06f })
+            {
+                model.Box(Finish.Enamel, x, .95f, 2.864f, .40f, .41f, .014f);
+                Gauge(model, x, .95f, 2.852f, .25f, -1, (x - 7.57f) * .7f);
+                for (int row = 0; row < 3; row++)
+                    model.Box(Finish.Edge, x, .34f + row * .09f, 2.862f, .35f, .030f, .014f);
+            }
+            // Frame the three existing splash shields without extending their
+            // collision or covering the neighbouring equipment and worktops.
+            foreach (float z in new[] { -2.72f, 2.72f })
+            foreach (int side in new[] { -1, 1 })
+            {
+                float face = z + side * .158f;
+                model.Box(Finish.Edge, 7.55f, 1.70f, face, 1.08f, .055f, .016f);
+                foreach (float x in new[] { 7.02f, 8.08f })
+                    model.Box(Finish.Edge, x, .92f, face, .055f, 1.60f, .016f);
+                model.Box(Finish.Amber, 7.55f, 1.48f, face + side * .011f, .33f, .06f, .008f);
+            }
+            foreach (int side in new[] { -1, 1 })
+            {
+                float face = 2.28f + side * .088f;
+                model.Box(Finish.Edge, face, 1.50f, -3.22f, .016f, .055f, 1.65f);
+                foreach (float z in new[] { -4.00f, -2.44f })
+                    model.Box(Finish.Edge, face, .80f, z, .016f, 1.42f, .055f);
+            }
             bool exposed = brokenEquipment.TryDressInstrument(room, colliders);
             if (exposed)
             {
@@ -671,8 +741,104 @@ namespace Contour4.NativeRaid.Runtime
             model.FinishGeometry();
         }
 
+        private static void FreightScale(Batch model)
+        {
+            const float center = 7.5f;
+            model.Box(Finish.Edge, center, .843f, 0, 1.78f, .010f, .79f);
+            for (int rib = 0; rib < 7; rib++)
+                model.Box(Finish.Graphite, center + (rib - 3) * .21f, .847f, 0, .036f, .009f, .68f);
+            foreach (int side in new[] { -1, 1 })
+            {
+                float face = side * .432f;
+                model.Box(Finish.Teal, center, .45f, face, 1.73f, .67f, .014f);
+                model.Box(Finish.AmberLens, center, .755f, face + side * .010f, 1.53f, .031f, .009f);
+                float display = .12f + side * .088f;
+                model.Box(Finish.Graphite, center + .61f, 1.83f, display, .355f, .185f, .012f);
+                model.Box(Finish.GreenPhosphor, center + .652f, 1.852f, display + side * .009f, .198f, .061f, .008f);
+                model.Box(Finish.AmberLens, center + .492f, 1.793f, display + side * .009f, .033f, .030f, .008f);
+            }
+            model.FinishGeometry();
+        }
+
+        private static void LoadingDeck(Batch model)
+        {
+            // Keep the pedestrian ramp and trolley bypass distinct in the dark.
+            const float edgeZ = -.35f;
+            model.Box(Finish.Edge, 6.5f, .655f, edgeZ + .003f, 3.96f, .056f, .014f);
+            for (int segment = 0; segment < 8; segment++)
+            {
+                float x = 4.74f + segment * .50f;
+                model.Box(Finish.AmberLens, x, .616f, edgeZ + .009f, .26f, .052f, .013f);
+                model.Box(Finish.Amber, x, .665f, edgeZ - .074f, .26f, .009f, .11f);
+            }
+            model.Box(Finish.AmberLens, 8.508f, .616f, -1.50f, .012f, .052f, 1.96f);
+            model.FinishGeometry();
+        }
+
         private static void Calibration(Batch model)
         {
+            // The original stand remains the collision envelope.  Its visible faces now
+            // describe the drive, measurement and cooling cabinets below the exciter.
+            foreach (int side in new[] { -1, 1 })
+            {
+                float face = side * 2.008f;
+                foreach (float x in new[] { 8.85f, 10.45f, 12.05f, 13.65f })
+                {
+                    model.Box(Finish.Teal, x, 1.23f, face, 1.48f, 2.18f, .025f);
+                    model.Box(Finish.Edge, x, 2.23f, face + side * .018f, 1.30f, .045f, .012f);
+                    model.Box(Finish.Graphite, x + .50f, 1.12f, face + side * .020f, .055f, .30f, .015f);
+                    for (int slot = 0; slot < 5; slot++)
+                        model.Box(Finish.Graphite, x - .18f, .53f + slot * .10f,
+                            face + side * .019f, .72f, .035f, .012f);
+                }
+                model.Box(Finish.Enamel, 11.25f, 1.89f, face + side * .022f, 1.12f, .25f, .015f);
+                for (int indicator = 0; indicator < 4; indicator++)
+                    model.Box(indicator == 0 ? Finish.GreenPhosphor : Finish.AmberLens,
+                        10.87f + indicator * .25f, 1.89f, face + side * .032f, .095f, .075f, .012f);
+                // Isolator: two guarded control bays below the existing regulator bus.
+                foreach (float x in new[] { 16.13f, 17.17f })
+                {
+                    model.Box(Finish.Teal, x, .64f, side * .778f, .94f, 1.11f, .025f);
+                    model.Box(Finish.Graphite, x, .88f, side * .796f, .72f, .28f, .012f);
+                    model.Box(Finish.AmberLens, x, .88f, side * .805f, .36f, .055f, .008f);
+                    for (int slot = 0; slot < 3; slot++)
+                        model.Box(Finish.Graphite, x, .34f + slot * .09f, side * .796f,
+                            .64f, .032f, .012f);
+                }
+            }
+            // Bearing-end cabinet faces the main entrance and explains what drives
+            // the shaft above it; it stays within the old stand's collision box.
+            foreach (int end in new[] { -1, 1 })
+            {
+                float face = end < 0 ? 7.985f : 14.515f;
+                foreach (float z in new[] { -1.34f, 0f, 1.34f })
+                {
+                    model.Box(Finish.Teal, face, 1.15f, z, .025f, 2.05f, 1.20f);
+                    model.Box(Finish.Graphite, face + end * .018f, 1.54f, z, .012f, .45f, .90f);
+                    for (int slot = 0; slot < 4; slot++)
+                        model.Box(Finish.Edge, face + end * .019f, .42f + slot * .11f, z, .012f, .035f, .80f);
+                }
+
+                // The isolation rack is also approached from its ends. Show the two meter
+                // channels and the fuse bank there, without changing the freight envelope.
+                float rackEnd = end < 0 ? 15.565f : 17.735f;
+                model.Box(Finish.Teal, rackEnd, .66f, 0, .026f, 1.12f, 1.38f);
+                model.Box(Finish.Graphite, rackEnd + end * .020f, .91f, 0, .016f, .48f, 1.18f);
+                model.Box(Finish.Enamel, rackEnd + end * .031f, 1.105f, 0, .009f, .085f, .92f);
+                foreach (float z in new[] { -.34f, .34f })
+                {
+                    model.Rod(Finish.Edge, .263f, new Vector3(rackEnd + end * .024f, .88f, z),
+                        new Vector3(rackEnd + end * .054f, .88f, z));
+                    model.Rod(Finish.Enamel, .199f, new Vector3(rackEnd + end * .052f, .88f, z),
+                        new Vector3(rackEnd + end * .060f, .88f, z));
+                    model.Box(Finish.Graphite, rackEnd + end * .063f, .897f, z + .019f, .009f, .080f, .018f);
+                }
+                for (int fuse = 0; fuse < 3; fuse++)
+                    model.Box(fuse == 0 ? Finish.GreenPhosphor : Finish.AmberLens,
+                        rackEnd + end * .035f, .86f + fuse * .071f, 0, .018f, .036f, .10f);
+                for (int slot = 0; slot < 4; slot++)
+                    model.Box(Finish.Graphite, rackEnd + end * .020f, .235f + slot * .08f, 0, .014f, .030f, 1.10f);
+            }
             foreach (float x in new[] { 8.65f, 11.25f, 13.85f })
             {
                 foreach (float flange in new[] { -.165f, .165f })
@@ -712,6 +878,35 @@ namespace Contour4.NativeRaid.Runtime
         private void Observation(Batch model, bool broken, string prefix, IReadOnlyList<Collider> colliders)
         {
             string lower = prefix + "observation-lower-";
+            // The optical test plinth is shared with the two-storey gallery variant.
+            // Keep its catalog collider while making the instrument housing legible.
+            Refinish(colliders, Finish.Graphite, prefix + "observation-stand");
+            foreach (int side in new[] { -1, 1 })
+            {
+                float face = side * 1.558f;
+                foreach (float x in new[] { 6.91f, 8.09f })
+                {
+                    model.Box(Finish.Teal, x, .67f, face, 1.09f, 1.15f, .024f);
+                    model.Box(Finish.Edge, x, 1.10f, face + side * .016f, .94f, .035f, .01f);
+                    model.Box(Finish.Graphite, x + .36f, .65f, face + side * .018f, .045f, .24f, .012f);
+                    for (int slot = 0; slot < 4; slot++)
+                        model.Box(Finish.Graphite, x - .14f, .28f + slot * .09f,
+                            face + side * .018f, .52f, .032f, .012f);
+                }
+                model.Box(Finish.Enamel, 7.5f, 1.10f, face + side * .022f, .53f, .14f, .012f);
+                model.Box(broken ? Finish.AmberLens : Finish.GreenPhosphor, 7.5f, 1.10f,
+                    face + side * .031f, .18f, .055f, .008f);
+            }
+            foreach (int end in new[] { -1, 1 })
+            {
+                float face = end < 0 ? 6.285f : 8.715f;
+                foreach (float z in new[] { -.78f, .78f })
+                {
+                    model.Box(Finish.Teal, face, .67f, z, .025f, 1.15f, 1.40f);
+                    for (int slot = 0; slot < 4; slot++)
+                        model.Box(Finish.Graphite, face + end * .018f, .30f + slot * .09f, z, .012f, .032f, .92f);
+                }
+            }
             Refinish(colliders, Finish.Wood, lower + "instrument-bench-top", prefix + "observation-gallery-operator-desk-top");
             Refinish(colliders, null, lower + "instrument-bench-instrument", lower + "instrument-bench-screen",
                 lower + (broken ? "sealed-camera-cases" : "optics-alignment-cradle"));

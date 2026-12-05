@@ -8,15 +8,30 @@ using Numerics = System.Numerics;
 
 namespace Contour4.NativeRaid.Runtime
 {
-    internal sealed class RaidPlan
+    internal sealed partial class RaidPlan
     {
+        internal readonly struct PlacementBounds
+        {
+            internal readonly Vector3 Min;
+            internal readonly Vector3 Max;
+
+            internal PlacementBounds(Bounds bounds)
+            {
+                Min = bounds.min;
+                Max = bounds.max;
+            }
+        }
+
         internal sealed class Room
         {
             internal GrayModule Module { get; private set; }
-            internal Pose Frame { get; }
+            internal HaulRoute[] OpeningRoutes { get; set; }
+            internal Pose Frame { get; private set; }
+            internal Pose PlanningFrame { get; }
             internal HashSet<string> OpenPlugs { get; } = new();
-            internal IReadOnlyList<Bounds> Solids { get; private set; }
+            internal PlacementBounds[] Solids { get; private set; }
             internal Bounds Volume { get; private set; }
+            internal PlacementBounds PlacementVolume { get; private set; }
             internal int Index { get; }
             internal Vector3 Up => Frame.rotation * Vector3.up;
 
@@ -24,10 +39,11 @@ namespace Contour4.NativeRaid.Runtime
             {
                 Module = module;
                 Frame = frame;
+                PlanningFrame = frame;
                 Index = index;
                 if (draft)
                 {
-                    Solids = Array.Empty<Bounds>();
+                    Solids = Array.Empty<PlacementBounds>();
                     return;
                 }
                 MeasureVolume(planningSpace);
@@ -43,20 +59,50 @@ namespace Contour4.NativeRaid.Runtime
             {
                 Quaternion toPlanning = Quaternion.Inverse(planningSpace.rotation);
                 var module = Module;
-                var portalExterior = module.ExternalDocks.Where(dock => (dock.Use & DockUse.DoorPortal) != 0)
-                    .Select(dock => Block.Box(dock.Id + "-exterior-clearance", BlockRole.Free, dock.Threshold,
+                var reservation = module.LayoutReservation;
+                int blockCount = reservation != null ? 1 : module.Geometry.Count + module.Approaches.Count;
+                var solids = new List<PlacementBounds>(blockCount + module.Docks.Count);
+                Bounds volume = default;
+                if (reservation != null)
+                    Measure(reservation);
+                else
+                {
+                    foreach (Block block in module.Geometry) Measure(block);
+                    foreach (Block block in module.Approaches) Measure(block);
+                }
+                foreach (Dock dock in module.ExternalDocks)
+                {
+                    if ((dock.Use & DockUse.DoorPortal) == 0) continue;
+                    Measure(Block.Box(dock.Id + "-exterior-clearance", BlockRole.Free, dock.Threshold,
                         0f, .65f, 0f, dock.Opening.Y, -dock.Opening.X / 2, dock.Opening.X / 2));
-                var placement = module.LayoutReservation is Block reservation
-                    ? new[] { reservation } : module.Geometry.Concat(module.Approaches);
-                Solids = placement.Concat(portalExterior)
-                    .Select(block => BoundsOf(block.Vertices.Select(point =>
-                        toPlanning * (Point(point) - planningSpace.position)))).ToArray();
-                Volume = BoundsOf(Solids.SelectMany(bounds => new[] { bounds.min, bounds.max }));
+                }
+
+                if (solids.Count == 0) throw new ArgumentException("A raid volume needs geometry.", "vertices");
+                Solids = solids.ToArray();
+                Volume = volume;
+                PlacementVolume = new PlacementBounds(volume);
+
+                void Measure(Block block)
+                {
+                    var vertices = block.Vertices;
+                    if (vertices.Length == 0) throw new ArgumentException("A raid volume needs geometry.", "vertices");
+                    var bounds = new Bounds(toPlanning * (Point(vertices[0]) - planningSpace.position), Vector3.zero);
+                    for (int i = 1; i < vertices.Length; i++)
+                        bounds.Encapsulate(toPlanning * (Point(vertices[i]) - planningSpace.position));
+                    var solid = new PlacementBounds(bounds);
+                    if (solids.Count == 0)
+                        volume = new Bounds(solid.Min, Vector3.zero);
+                    else
+                        volume.Encapsulate(solid.Min);
+                    volume.Encapsulate(solid.Max);
+                    solids.Add(solid);
+                }
             }
 
             internal Vector3 Point(Numerics.Vector3 local) => Frame.position + Frame.rotation * Vector(local);
             internal Vector3 Direction(Numerics.Vector3 local) => Frame.rotation * Vector(local);
             internal Dock Dock(string id) => Module.ExternalDocks.Single(dock => dock.Id == id);
+            internal void Mount(Pose entrance) => Frame = TransformPose(entrance, PlanningFrame);
         }
 
         internal readonly struct End
@@ -88,6 +134,8 @@ namespace Contour4.NativeRaid.Runtime
         internal Room ShaftTransit { get; private set; }
         internal int Seed { get; }
         internal int CompletedLevels { get; }
+        internal bool IsCoop { get; private set; }
+        internal bool UsesGroundedLayout { get; }
         internal int Attempt { get; }
         internal int QuotaCount => rooms.Count(room => room.Module.Landmarks.ContainsKey(RaidExtraction.Machine));
         internal IReadOnlyList<Room> Rooms => rooms;
@@ -98,8 +146,10 @@ namespace Contour4.NativeRaid.Runtime
         internal IReadOnlyList<(End From, End To)> HandPassages => handPassages;
         internal IReadOnlyList<(End A, End B)> Portals => portals;
         internal (End A, End B) Portal => portals[0];
-        internal End Entrance { get; }
-        internal (End Entrance, Pose Placement, RaidPrefabBranch Descriptor)? Branch { get; }
+        internal End Entrance { get; private set; }
+        private int openingHubIndex;
+        private string[] openingFreightExits;
+        internal (End Entrance, Pose Placement, RaidPrefabBranch Descriptor)? Branch { get; private set; }
         internal FreightLink RingLink { get; }
         internal RaidPlanarLayout Planar { get; private set; }
         internal const int MaximumPortalPairs = 4;
@@ -117,13 +167,16 @@ namespace Contour4.NativeRaid.Runtime
         private readonly int sphereBranches;
         // Reserve the entire stock starter half-space around its 15 m native module width,
         // including its rear extension. Far lateral folded rooms can use the other side of the plane.
-        private static readonly Bounds TruckReservation = new Bounds(new Vector3(-64f, 0, 0), new Vector3(128f, 40f, 28f));
+        private static readonly PlacementBounds TruckReservation = new(new Bounds(new Vector3(-64f, 0, 0), new Vector3(128f, 40f, 28f)));
+        private Dictionary<(int Departure, int Arrival), GrayModule> freightRises;
+        private GrayModule freightDrop, shortLeadDescent, mediumLeadDescent, longLeadDescent;
         private readonly DiversityScope diversity;
         private uint random;
         private int catalogBranchesPlaced;
         private readonly HashSet<int> catalogBranchRoots = new();
         private const float FitTolerance = .005f;
         private const int CatalogTransitLayouts = 12;
+        private const int PortalLabUnlock = 2;
         private static readonly string[] ResearchDocks = { "east", "supply", "spur" };
         private const int BothSphereBranches = SphericalChamber.UpperMask | SphericalChamber.LowerMask;
         private static readonly int[] SphereBranchChoices =
@@ -172,10 +225,8 @@ namespace Contour4.NativeRaid.Runtime
             random = unchecked((uint)seed + (uint)attempt * 0x85ebca6bu);
             int target = CatalogCapacity(completedLevels);
             bool fullRaid = target == CatalogCapacity(14);
-            var root = new Room(FreightServiceRoom.Create(FreightServiceRoom.Dispatch, portal: fullRaid), start, planningSpace, 0, drafting);
-            Entrance = new End(root, root.Dock("west"));
-            root.OpenPlugs.Add(Entrance.Dock.PlugId);
-            rooms.Add(root);
+            Room root = PlaceOpening(fullRaid, FreightServiceRoom.ResearchOpening.Standard,
+                allowMaintenance: maintenance != null);
 
             int quotaCount = RaidExtraction.AdditionalCount(target);
             bool useBranch = branch != null && completedLevels >= 6 && ((seed ^ completedLevels) & 1) != 0;
@@ -237,7 +288,7 @@ namespace Contour4.NativeRaid.Runtime
             if (!drafting) CompleteConnections();
         }
 
-        private RaidPlan(RaidPlan draft, bool requireEnemyStartRoom = false)
+        private RaidPlan(RaidPlan draft, bool requireEnemyStartRoom = false, Room uprightCorridor = null)
         {
             Seed = draft.Seed;
             CompletedLevels = draft.CompletedLevels;
@@ -249,13 +300,25 @@ namespace Contour4.NativeRaid.Runtime
             catalogBranchesPlaced = draft.catalogBranchesPlaced;
             catalogBranchRoots.UnionWith(draft.catalogBranchRoots);
             planningSpace = draft.planningSpace;
-            var root = new Room(draft.Entrance.Room.Module, planningSpace, planningSpace, 0);
+            openingHubIndex = draft.openingHubIndex;
+            openingFreightExits = draft.openingFreightExits;
+            var root = new Room(draft.Entrance.Room.Module, draft.Entrance.Room.PlanningFrame, planningSpace, 0)
+                { OpeningRoutes = draft.Entrance.Room.OpeningRoutes };
             Entrance = new End(root, draft.Entrance.Dock);
             root.OpenPlugs.Add(Entrance.Dock.PlugId);
             rooms.Add(root);
             var destinations = draft.rooms.Skip(1)
                 .Concat(draft.RingRoom == null ? Array.Empty<Room>() : new[] { draft.RingRoom })
                 .OrderBy(room => room.Index).ToArray();
+            var uprightChain = new HashSet<Room>();
+            if (uprightCorridor != null)
+            {
+                // The published chart and module choices stay intact. Only the
+                // freight folds along this real through-corridor are reconsidered.
+                uprightChain.Add(draft.freight.First(edge => edge.From.Room == uprightCorridor).To.Room);
+                for (Room room = uprightCorridor; room != draft.Entrance.Room; room = draft.inbound[room].From.Room)
+                    uprightChain.Add(room);
+            }
             int remaining = 320;
             if (!Place(0))
                 throw new PlacementException($"The planar freight tree cannot be folded in seed {Seed}, attempt {Attempt}.");
@@ -314,9 +377,10 @@ namespace Contour4.NativeRaid.Runtime
                 }
 
                 bool ring = original == draft.RingRoom;
-                bool extended = edge.Fold?.Module.Id == RaidFreightFold.LongSpan;
+                bool direct = uprightChain.Contains(original);
+                bool extended = !direct && edge.Fold?.Module.Id == RaidFreightFold.LongSpan;
                 bool needsFold = original.Module.Id == "shaft-plant";
-                var options = Attachments(from, original.Module, target, ring, extended);
+                var options = Attachments(from, original.Module, target, ring || direct, extended, direct: direct);
                 if (requireEnemyStartRoom)
                     options = options.OrderBy(placement => (placement.Target.Frame.position - original.Frame.position).sqrMagnitude);
                 foreach (var placement in options)
@@ -343,7 +407,10 @@ namespace Contour4.NativeRaid.Runtime
             catalogBranchesPlaced = layout.catalogBranchesPlaced;
             catalogBranchRoots.UnionWith(layout.catalogBranchRoots);
             planningSpace = layout.planningSpace;
-            var root = new Room(layout.Entrance.Room.Module, planningSpace, planningSpace, 0);
+            openingHubIndex = layout.openingHubIndex;
+            openingFreightExits = layout.openingFreightExits;
+            var root = new Room(layout.Entrance.Room.Module, layout.Entrance.Room.PlanningFrame, planningSpace, 0)
+                { OpeningRoutes = layout.Entrance.Room.OpeningRoutes };
             Entrance = new End(root, layout.Entrance.Dock);
             root.OpenPlugs.Add(Entrance.Dock.PlugId);
             rooms.Add(root);
@@ -511,12 +578,20 @@ namespace Contour4.NativeRaid.Runtime
         {
             var layout = GenerateWithQuotaFallback(seed, completedLevels, rotaryQuota,
                 selection => GenerateLayoutWithReservedQuotas(seed, start, completedLevels, branch, maintenance, canPrepare, selection));
-            if (layout.HasEnemyStartRoom()) return layout;
+            var corridor = layout.rooms.Where(room => IsStockCorridor(room.Module) &&
+                    layout.freight.Any(edge => edge.From.Room == room))
+                .OrderByDescending(room => room == layout.ShaftTransit)
+                .FirstOrDefault();
+            bool missingThroughRoute = corridor != null && !layout.rooms.Any(room => IsStockCorridor(room.Module) &&
+                layout.HasUprightFreightRoute(room) && layout.freight.Any(edge => edge.From.Room == room &&
+                    edge.Fold == null && layout.HasUprightFreightRoute(edge.To.Room)));
+            if (layout.HasEnemyStartRoom() && !missingThroughRoute) return layout;
             try
             {
                 // Keep the selected modules and freight tree. Revisit only the physical folds
-                // when every deep room with a floor usable by stock enemies is turned away from world up.
-                var candidate = new RaidPlan(layout, requireEnemyStartRoom: true);
+                // when stock enemies lack a deep room or a corridor across both its doors.
+                var candidate = new RaidPlan(layout, requireEnemyStartRoom: true,
+                    uprightCorridor: missingThroughRoute ? corridor : null);
                 if (candidate.PortalPairCount < layout.PortalPairCount ||
                     !candidate.rooms.Select(room => room.Module.Id).SequenceEqual(layout.rooms.Select(room => room.Module.Id)))
                     return layout;
@@ -540,25 +615,73 @@ namespace Contour4.NativeRaid.Runtime
             Func<QuotaLayout, RaidPlan> generate)
         {
             bool progression = completedLevels >= RaidExtraction.StraightBridgeUnlock;
-            QuotaLayout selection = rotaryQuota ? QuotaLayout.Rotary : progression ? QuotaLayout.Progressive : QuotaLayout.Ordinary;
+            bool rolled = (!rotaryQuota && RaidExtraction.RollsQuotaAt(completedLevels, 0, seed)) ||
+                RaidExtraction.RollsQuotaAt(completedLevels, 1, seed);
+            QuotaLayout selection = rotaryQuota ? (rolled ? QuotaLayout.RotaryRolled : QuotaLayout.Rotary) :
+                rolled ? QuotaLayout.Rolled : progression ? QuotaLayout.Progressive : QuotaLayout.Ordinary;
             while (true)
             {
-                try { return generate(selection); }
-                catch (PlacementException error) when (selection != QuotaLayout.Ordinary)
+                try
                 {
+                    var plan = generate(selection);
+                    if (progression && !plan.HasRequiredBridgeDelivery())
+                        throw new PlacementException($"No required bridge delivery for seed {seed}.");
+                    return plan;
+                }
+                catch (PlacementException error)
+                {
+                    QuotaLayout? fallback = selection switch
+                    {
+                        QuotaLayout.RotaryRolled => QuotaLayout.Rotary,
+                        QuotaLayout.Rolled => QuotaLayout.Progressive,
+                        QuotaLayout.Rotary when rolled => QuotaLayout.Rolled,
+                        QuotaLayout.Rotary when progression => QuotaLayout.Progressive,
+                        QuotaLayout.Rotary => QuotaLayout.Ordinary,
+                        QuotaLayout.Progressive when completedLevels >= RaidExtraction.BentBridgeUnlock => QuotaLayout.SingleBridge,
+                        _ => null,
+                    };
+                    if (fallback == null) throw;
                     Debug.LogWarning($"[Contour4 Procedural] {selection} quotas could not fit seed {seed}. {error.Message}");
-                    selection = selection == QuotaLayout.Rotary && progression ? QuotaLayout.Progressive : QuotaLayout.Ordinary;
+                    selection = fallback.Value;
                 }
             }
         }
 
-        private bool HasEnemyStartRoom() => rooms.Any(room => Vector3.Dot(room.Up, Vector3.up) > .9999f &&
-            IsEnemyStartInterior(room.Module) && inbound[room].From.Room != Entrance.Room);
+        private bool HasRequiredBridgeDelivery() => rooms.Any(room =>
+            RaidExtraction.IsBridgeQuota(room.Module.Id) &&
+            room.Module.Landmarks.ContainsKey(RaidExtraction.Machine) &&
+            room.Module.ExternalDocks.Count() == 1 &&
+            inbound.TryGetValue(room, out var link) && link.To.Dock.Id == RaidExtraction.Entry &&
+            (link.To.Dock.Use & DockUse.DoorPortal) == 0 && room.Module.InternalPortals.Count == 0 &&
+            RaidExtraction.LoadingRoute(room.Module).Cargo == Cargo.Cart &&
+            float.IsFinite(TreeDistance(link.To, Entrance, cartOnly: true)));
+
+        private bool HasEnemyStartRoom() => rooms.Any(room => room != Entrance.Room &&
+            IsEnemyStartInterior(room.Module) && inbound[room].From.Room != Entrance.Room && HasUprightFreightRoute(room));
 
         private static bool IsEnemyStartInterior(GrayModule module) =>
             module.Id is "calibration-sector" or "observation-lab" or "observation-lab-broken-floor" or
                 "shaft-plant" or "sample-storage" or "sample-storage-narrow" or
                 FreightServiceRoom.InstrumentService or FreightServiceRoom.SampleReceiving;
+
+        internal static bool IsStockCorridor(GrayModule module) => module.Id is
+            "straight-corridor-short" or "straight-corridor-long" or "elbow-corridor" or "junction-corridor";
+
+        // Placement choices are resolved in the same frame before stock chooses where to mount the entry.
+        internal void Mount(Pose entrance, bool coop)
+        {
+            IsCoop = coop;
+            foreach (var room in rooms) room.Mount(entrance);
+            foreach (var link in freight) link.Fold?.Mount(entrance);
+            if (Branch is { } branch)
+            {
+                RingRoom.Mount(entrance);
+                Branch = (branch.Entrance, TransformPose(entrance, branch.Placement), branch.Descriptor);
+            }
+        }
+
+        private static Pose TransformPose(Pose frame, Pose local) =>
+            new Pose(frame.position + frame.rotation * local.position, frame.rotation * local.rotation);
 
         internal static RaidPlan GenerateLayoutWithReservedQuotas(int seed, Pose start, int completedLevels,
             RaidPrefabBranch branch, Func<GrayModule> maintenance, Func<Room, bool> canPrepare, QuotaLayout quotaLayout)
@@ -681,9 +804,9 @@ namespace Contour4.NativeRaid.Runtime
             {
                 return new RaidPlan(draft);
             }
-            catch (PlacementException) when (draft.rooms.Any(room => SphericalChamber.IsVariant(room.Module.Id)))
+            catch (PlacementException) when (draft.rooms.Any(room => room != draft.Entrance.Room && SphericalChamber.IsVariant(room.Module.Id)))
             {
-                var sphere = draft.rooms.Single(room => SphericalChamber.IsVariant(room.Module.Id));
+                var sphere = draft.rooms.Single(room => room != draft.Entrance.Room && SphericalChamber.IsVariant(room.Module.Id));
                 int usedBranches = SphericalChamber.GetMask(sphere.Module.Id) & BothSphereBranches;
                 foreach (int branches in SphereBranchChoices.Skip(Array.IndexOf(SphereBranchChoices, usedBranches) + 1))
                 {
@@ -786,10 +909,10 @@ namespace Contour4.NativeRaid.Runtime
 
         private void AddPortal(End a, End b)
         {
-            if ((a.Dock.Use & b.Dock.Use & DockUse.DoorPortal) == 0 || a.Dock.Opening != b.Dock.Opening ||
+            if (!a.Dock.FitsDoorPortal(b.Dock) ||
                 a.Room.OpenPlugs.Contains(a.Dock.PlugId) || b.Room.OpenPlugs.Contains(b.Dock.PlugId))
                 throw new InvalidOperationException("The raid portal needs a free pair of compatible catalog doors.");
-            if (Parallel(a.Up, b.Up) && (SamePlaneNeighbors(a) != 0 || SamePlaneNeighbors(b) != 0))
+            if (!UsesGroundedLayout && Parallel(a.Up, b.Up) && (SamePlaneNeighbors(a) != 0 || SamePlaneNeighbors(b) != 0))
                 throw new PlacementException($"Portal shortcut would create three parallel rooms in seed {Seed}.");
             a.Room.OpenPlugs.Add(a.Dock.PlugId);
             b.Room.OpenPlugs.Add(b.Dock.PlugId);
@@ -805,7 +928,7 @@ namespace Contour4.NativeRaid.Runtime
             foreach (Room room in rooms)
             {
                 int mask = SphericalChamber.GetMask(room.Module.Id);
-                if ((mask & SphericalChamber.EastMask) != 0 && !room.OpenPlugs.Contains(room.Dock("east").PlugId))
+                if (room != Entrance.Room && (mask & SphericalChamber.EastMask) != 0 && !room.OpenPlugs.Contains(room.Dock("east").PlugId))
                     room.FinalizeSphere(SphericalChamber.Create(mask & ~SphericalChamber.EastMask), planningSpace);
             }
         }
@@ -821,7 +944,7 @@ namespace Contour4.NativeRaid.Runtime
                 .Where(dock => (dock.Use & DockUse.DoorPortal) != 0 && !room.OpenPlugs.Contains(dock.PlugId))
                 .Select(dock => new End(room, dock))).ToArray();
             var candidates = doors.SelectMany((a, index) => doors.Skip(index + 1)
-                    .Where(b => a.Room != b.Room && a.Dock.Opening == b.Dock.Opening)
+                    .Where(b => a.Room != b.Room && a.Dock.FitsDoorPortal(b.Dock))
                     .Select(b => (A: a, B: b, Distance: WalkingDistance(a, b), AcrossArms: Arm(a) != Arm(b))))
                 .Where(pair => float.IsFinite(pair.Distance) && pair.Distance >= 12f)
                 .OrderByDescending(pair => pair.Distance)
@@ -909,22 +1032,24 @@ namespace Contour4.NativeRaid.Runtime
             return Numerics.Vector3.Distance(from, to) * Mathf.Max(0f, hi - lo);
         }
 
-        private string Arm(End end) => end.Room == Entrance.Room ? end.Dock.Id : Arm(inbound[end.Room].From);
+        private string Arm(End end) => end.Room == Entrance.Room || end.Room.Index == openingHubIndex
+            ? end.Room.Index + "/" + end.Dock.Id : Arm(inbound[end.Room].From);
         private string Arm(Room room) => Arm(inbound[room].From);
         private int RootArmSize(End end) => rooms.Skip(1).Count(room => Arm(room) == Arm(end));
 
         private bool TryAttachOriginalQuotas(int count, List<Room> quotas)
         {
-            if (quotas.Count == count) return true;
+            if (quotas.Count == count) return !UsesGroundedLayout || TryUpdateCoopPlanar();
             // Keep the previous allocation available for layouts that already have adequate spacing.
             // Reserve a fitting quota on each start arm before filling extra extraction slots.
-            string usedArm = quotas.Count == 1 ? Arm(quotas[0]) : null;
-            var candidates = Exits().Where(end => end.Room != Entrance.Room && Arm(end) != usedArm)
+            string usedArm = !UsesGroundedLayout && quotas.Count == 1 ? Arm(quotas[0]) : null;
+            var exits = UsesGroundedLayout ? UprightCoopExits() : Exits().Where(end => end.Room != Entrance.Room && Arm(end) != usedArm);
+            var candidates = exits
                 .Select(end => (End: end, Separation: OriginalQuotaSeparation(end, quotas), Tie: Next(int.MaxValue)))
                 .OrderByDescending(entry => entry.Separation).ThenBy(entry => entry.Tie)
                 .Select(entry => entry.End).ToArray();
             return TryAttach(candidates, RaidExtraction.CreateForSlot(CompletedLevels, quotas.Count, quotaLayout, Seed),
-                RaidExtraction.Entry, out _, placeNext: room =>
+                RaidExtraction.Entry, out _, initialUp: UsesGroundedLayout, placeNext: room =>
             {
                 quotas.Add(room);
                 if (TryAttachOriginalQuotas(count, quotas)) return true;
@@ -1097,6 +1222,9 @@ namespace Contour4.NativeRaid.Runtime
 
         internal static HaulRoute FreightRoute(Room room, Dock from, Dock to)
         {
+            if (room.OpeningRoutes != null)
+                return room.OpeningRoutes.FirstOrDefault(lane =>
+                    (lane.From == from.Id && lane.To == to.Id) || (lane.From == to.Id && lane.To == from.Id));
             var route = room.Module.Routes.FirstOrDefault(route => route.Cargo == Cargo.Cart && route.Flight == null &&
                 ((route.From == from.Id && route.To == to.Id) || (route.From == to.Id && route.To == from.Id)));
             if (route != null || room.Module.Id != "upper-exit-corridor" ||
@@ -1130,7 +1258,9 @@ namespace Contour4.NativeRaid.Runtime
             return true;
         }
 
-        private bool IsFreeCartExit(End end) => (end.Dock.Use & DockUse.Physical) != 0 &&
+        private bool IsFreeCartExit(End end) =>
+            (end.Room != Entrance.Room || openingFreightExits.Contains(end.Dock.Id)) &&
+            (end.Dock.Use & DockUse.Physical) != 0 &&
             (end.Dock.Use & DockUse.DoorPortal) == 0 && end.Dock.MaxCargo == Cargo.Cart &&
             !end.Room.OpenPlugs.Contains(end.Dock.PlugId) && TryCartArrival(end.Room, out End arrival) &&
             FreightRoute(end.Room, arrival.Dock, end.Dock) != null;
@@ -1138,15 +1268,26 @@ namespace Contour4.NativeRaid.Runtime
         private IEnumerable<End> Exits() =>
             rooms.SelectMany(room => room.Module.ExternalDocks.Select(dock => new End(room, dock))).Where(IsFreeCartExit);
 
-        private void AttachFreightCluster(Room dispatch, bool receivingPortal)
+        private Room AttachFreightCluster(Room dispatch, bool receivingPortal)
         {
             var receiving = FreightServiceRoom.Create(FreightServiceRoom.SampleReceiving, receivingPortal);
-            var storage = SampleStorage.Create(CompletedLevels >= 2 && Next(2) == 1);
             var dispatchEast = new End(dispatch, dispatch.Dock("east"));
-            if (!TryAttach(new[] { dispatchEast }, receiving, "west", out _, placeNext: intake =>
+            Room station = null;
+            // Reverse the opening pair without adding content or increasing the quota. Spend
+            // the store's through-dock only if both physical connections fit this layout.
+            if (CompletedLevels <= 2 && ((FreightServiceRoom.OpeningSeed(Seed) >> 7) & 1u) != 0)
+            {
+                var throughStore = SampleStorage.CreateWithFreightExit();
+                if (TryAttach(new[] { dispatchEast }, throughStore, "main-entry", out _, initialUp: UsesGroundedLayout,
+                    placeNext: store => TryAttach(new[] { new End(store, store.Dock("sample-door")) }, receiving,
+                        "west", out station, initialUp: UsesGroundedLayout))) return station;
+            }
+            var storage = SampleStorage.Create(CompletedLevels >= 2 && Next(2) == 1);
+            if (!TryAttach(new[] { dispatchEast }, receiving, "west", out station, initialUp: UsesGroundedLayout, placeNext: intake =>
                 TryAttach(Exits().Where(end => end.Room == intake).OrderBy(end => end.Dock.Id != "east"),
-                    storage, "main-entry", out _)))
+                    storage, "main-entry", out _, initialUp: UsesGroundedLayout)))
                 throw new PlacementException($"Freight network cannot fit dispatch, receiving and sample storage (seed {Seed}).");
+            return station;
         }
 
         private void AttachResearchCluster(int laboratories)
@@ -1179,15 +1320,24 @@ namespace Contour4.NativeRaid.Runtime
                 }
                 else
                 {
+                    // Keep the selected research corridor and its hub on the same
+                    // enemy network where space allows both physical connections.
+                    foreach (End from in candidates.Where(end => HasUprightFreightRoute(end.Room) &&
+                        Vector3.Dot(end.Up, Entrance.Up) > .999f))
+                        if (TryPlaceCorridor(from, direct: true)) return;
                     foreach (End from in candidates)
-                        if (TryAttach(new[] { from }, transit, "west", out Room corridor,
+                        if (TryPlaceCorridor(from, direct: false)) return;
+
+                    bool TryPlaceCorridor(End from, bool direct)
+                    {
+                        if (!TryAttach(new[] { from }, transit, "west", out Room corridor, direct: direct,
                             placeNext: approach => TryAttach(new[] { new End(approach, approach.Dock(exit)) },
-                                service, "west", out _,
+                                service, "west", out _, direct: direct,
                                 placeNext: hub => PlaceShaft(hub, transit.Id == "junction-corridor" ? approach : from.Room))))
-                        {
-                            ShaftTransit = corridor;
-                            return;
-                        }
+                            return false;
+                        ShaftTransit = corridor;
+                        return true;
+                    }
                 }
             }
             throw new PlacementException($"Freight network cannot fit the shaft research cluster (seed {Seed}).");
@@ -1282,16 +1432,29 @@ namespace Contour4.NativeRaid.Runtime
         }
         private void AddCatalogBranches()
         {
-            int eligible = CatalogBranches.Count(branch => branch.Unlock <= CompletedLevels);
-            if (eligible == 0) return;
             int target = CatalogBranchTarget(CompletedLevels);
-            int first = (int)(unchecked((uint)(Seed ^ CompletedLevels)) % (uint)eligible);
-            var choices = Enumerable.Range(0, eligible).Where(index => index != first)
+            var eligible = CatalogBranches.TakeWhile(branch => branch.Unlock <= CompletedLevels).ToList();
+            uint roll = unchecked((uint)(Seed ^ CompletedLevels));
+            // The lab can occupy an optional branch before the main catalogue opens.
+            if (CompletedLevels >= PortalLabUnlock && canPrepare != null && (target > 0 || (roll & 3u) == 1u))
+            {
+                GrayModule lab = PortalPrototypeLab.Create();
+                if (canPrepare(new Room(lab, planningSpace, planningSpace, NextRoomIndex, draft: true)))
+                    eligible.Add((PortalLabUnlock, () => lab, PortalPrototypeLab.South, new[] { PortalPrototypeLab.East }));
+            }
+            if (eligible.Count == 0) return;
+            target = Math.Max(1, target);
+            int first = (int)(roll % (uint)eligible.Count);
+            var choices = Enumerable.Range(0, eligible.Count).Where(index => index != first)
                 .OrderBy(_ => Next(int.MaxValue)).Prepend(first);
             foreach (int choice in choices)
             {
-                var descriptor = CatalogBranches[choice];
+                var descriptor = eligible[choice];
                 GrayModule module = descriptor.Module();
+                // Shared cargo currently traverses upright walk-through doors. Compound hand
+                // hatches and cross-gravity portal pairs need their own co-op crossing protocol.
+                if (UsesGroundedLayout && (module.InternalPortals.Count != 0 || canPrepare == null ||
+                    !canPrepare(new Room(module, planningSpace, planningSpace, NextRoomIndex, draft: true)))) continue;
                 if (module.InternalPortals.Count > MaximumPortalPairs - RequiredPortalPairs) continue;
                 if (module.InternalPortals.Count != 0 && canPrepare != null &&
                     !canPrepare(new Room(module, planningSpace, planningSpace, NextRoomIndex, draft: true))) continue;
@@ -1314,8 +1477,6 @@ namespace Contour4.NativeRaid.Runtime
             foreach (var placement in Attachments(from, module, entry, false, false))
             {
                 Room transit = Commit(from, new End(placement.Target, entry), placement.Fold);
-                if (continuations.Length == 0) return true;
-
                 var destinations = new List<Room>(continuations.Length);
                 foreach (string continuation in continuations)
                 {
@@ -1323,7 +1484,7 @@ namespace Contour4.NativeRaid.Runtime
                     if (!TryAttachBranchRoom(exit, out Room room)) break;
                     destinations.Add(room);
                 }
-                if (destinations.Count == continuations.Length) return true;
+                if (destinations.Count == continuations.Length && (!UsesGroundedLayout || TryUpdateCoopPlanar())) return true;
                 for (int i = destinations.Count - 1; i >= 0; i--) Undo(destinations[i]);
                 Undo(transit);
             }
@@ -1342,7 +1503,7 @@ namespace Contour4.NativeRaid.Runtime
                 // both outcomes have a prepared room for this physical topology.
                 var openEast = (mask | SphericalChamber.EastMask) == SphericalChamber.FullMask ? fullSphere :
                     SphericalChamber.Create(mask | SphericalChamber.EastMask);
-                if (Prepared(openEast) && Place(openEast)) return true;
+                if (!UsesGroundedLayout && Prepared(openEast) && Place(openEast)) return true;
                 if (Place(sealedEast)) return true;
             }
             return false;
@@ -1370,7 +1531,7 @@ namespace Contour4.NativeRaid.Runtime
             Dock annexEntry = annex.ExternalDocks.Single(dock => dock.Id == annexDoor);
             foreach (End from in candidates)
             {
-                if (SamePlaneNeighbors(from) != 0 || !HandCompatible(from.Dock, entry)) continue;
+                if ((!UsesGroundedLayout && SamePlaneNeighbors(from) != 0) || !HandCompatible(from.Dock, entry)) continue;
                 Room transit = Align(from, module, entry, NextRoomIndex);
                 if (!Fits(transit)) continue;
                 var physical = new List<(End Exit, End Arrival)>(physicalDocks.Length);
@@ -1386,7 +1547,12 @@ namespace Contour4.NativeRaid.Runtime
                 if (physical.Count != physicalDocks.Length) continue;
                 CommitHand(from, new End(transit, entry));
                 foreach (var (exit, arrival) in physical) CommitHand(exit, arrival);
-                return true;
+                if (!UsesGroundedLayout || TryUpdateCoopPlanar()) return true;
+                for (int i = 0; i <= physical.Count; i++)
+                {
+                    handPassages.RemoveAt(handPassages.Count - 1);
+                    RemoveRoom(rooms[rooms.Count - 1]);
+                }
             }
             return false;
         }
@@ -1403,11 +1569,12 @@ namespace Contour4.NativeRaid.Runtime
         }
 
         private bool TryAttach(IEnumerable<End> candidates, GrayModule module, string entry, out Room result,
-            bool initialUp = false, bool longLink = false, bool requireFold = false, Func<Room, bool> placeNext = null)
+            bool initialUp = false, bool longLink = false, bool requireFold = false, Func<Room, bool> placeNext = null,
+            bool direct = false)
         {
             Dock entrance = module.ExternalDocks.Single(candidate => candidate.Id == entry);
             foreach (End from in candidates)
-            foreach (var placement in Attachments(from, module, entrance, initialUp, longLink))
+            foreach (var placement in Attachments(from, module, entrance, initialUp, longLink, direct: direct))
             {
                 if (requireFold && placement.Fold == null) continue;
                 result = Commit(from, new End(placement.Target, entrance), placement.Fold);
@@ -1419,16 +1586,23 @@ namespace Contour4.NativeRaid.Runtime
         }
 
         private IEnumerable<(Room Target, Room Fold)> Attachments(End from, GrayModule module, Dock entrance,
-            bool initialUp, bool longLink, int? roomIndex = null)
+            bool initialUp, bool longLink, int? roomIndex = null, bool direct = false)
         {
-            if (!IsFreeCartExit(from) || from.Dock.Opening != entrance.Opening ||
+            if (!IsFreeCartExit(from) || (from.Dock.Opening != entrance.Opening &&
+                (from.Room != Entrance.Room || !RaidTruckRoutes.FitsOpening(entrance.Opening.X, entrance.Opening.Y))) ||
                 (entrance.Use & DockUse.Physical) == 0 || entrance.MaxCargo != Cargo.Cart) yield break;
-            if (!longLink && SamePlaneNeighbors(from) == 0)
+            // The world-up corridor is the stock enemies' route between the truck and
+            // deep rooms. A fold is suitable for freight but disconnects that NavMesh.
+            bool enemyRoute = (!HasEnemyStartRoom() || IsStockCorridor(from.Room.Module) || IsStockCorridor(module)) &&
+                Vector3.Dot(from.Up, Entrance.Up) > .999f &&
+                HasUprightFreightRoute(from.Room);
+            if (!longLink && (direct || UsesGroundedLayout || SamePlaneNeighbors(from) == 0 || enemyRoute))
             {
                 Room flat = Align(from, module, entrance, roomIndex ?? NextRoomIndex);
                 if (Fits(flat) && (!initialUp || Vector3.Dot(Entrance.Up, flat.Up) > .999f))
                     yield return (flat, null);
             }
+            if (direct) yield break;
             // Same order and rejection rules as the original single-attachment search.
             foreach (GrayModule foldModule in Turns(from, module, entrance, longLink))
             {
@@ -1449,16 +1623,26 @@ namespace Contour4.NativeRaid.Runtime
         {
             if (longLink)
             {
-                if (Attempt < CatalogTransitLayouts) yield return RaidFreightFold.LongDescent(1.5f);
-                yield return RaidFreightFold.LongDescent(3f);
-                yield return RaidFreightFold.LongDescent(8f);
+                if (Attempt < CatalogTransitLayouts) yield return shortLeadDescent ??= RaidFreightFold.LongDescent(1.5f);
+                yield return mediumLeadDescent ??= RaidFreightFold.LongDescent(3f);
+                yield return longLeadDescent ??= RaidFreightFold.LongDescent(8f);
                 yield break;
             }
             float source = RaidFreightFold.UpperEdge(from.Room.Module, from.Dock);
             float target = RaidFreightFold.UpperEdge(module, entry);
             if (source > 0f && target > 0f)
-                yield return RaidFreightFold.Rise(source, target);
-            yield return RaidFreightFold.Descend();
+            {
+                // Reuse the read-only shape. Each candidate still gets its own pose and open plugs.
+                freightRises ??= new Dictionary<(int, int), GrayModule>();
+                var key = (BitConverter.SingleToInt32Bits(source), BitConverter.SingleToInt32Bits(target));
+                if (!freightRises.TryGetValue(key, out var rise))
+                {
+                    rise = RaidFreightFold.Rise(source, target);
+                    freightRises.Add(key, rise);
+                }
+                yield return rise;
+            }
+            yield return freightDrop ??= RaidFreightFold.Descend();
         }
 
         private Room Commit(End from, End to, Room fold)
@@ -1474,7 +1658,7 @@ namespace Contour4.NativeRaid.Runtime
 
         internal static bool HandCompatible(Dock from, Dock to) => (from.Use & to.Use & DockUse.Physical) != 0 &&
             (from.MaxCargo == Cargo.Hand || to.MaxCargo == Cargo.Hand) &&
-            MathF.Min(from.Opening.X, to.Opening.X) >= GrayBuilder.Carry && MathF.Min(from.Opening.Y, to.Opening.Y) >= 2.5f;
+            RoomOpening.IsStandard(from.Opening) && RoomOpening.IsStandard(to.Opening);
 
         private void CommitHand(End from, End to)
         {
@@ -1509,19 +1693,32 @@ namespace Contour4.NativeRaid.Runtime
                 planningSpace, index, drafting);
         }
 
-        private bool Fits(Room room) => drafting || !Overlaps(room.Volume, TruckReservation) &&
-            rooms.All(other => !Intersects(room, other)) &&
-            (RingRoom == null || !Intersects(room, RingRoom)) &&
-            freight.All(link => link.Fold == null || !Intersects(room, link.Fold));
-
-        private static bool Intersects(Room a, Room b) => Overlaps(a.Volume, b.Volume) &&
-            a.Solids.Any(first => b.Solids.Any(second => Overlaps(first, second)));
-
-        private static bool Overlaps(Bounds a, Bounds b)
+        private bool Fits(Room room)
         {
-            Vector3 overlap = Vector3.Min(a.max, b.max) - Vector3.Max(a.min, b.min);
-            return overlap.x > FitTolerance && overlap.y > FitTolerance && overlap.z > FitTolerance;
+            if (drafting) return true;
+            if (Overlaps(room.PlacementVolume, TruckReservation) || !AboveCoopRecoveryFloor(room.Volume))
+                return false;
+            foreach (Room other in rooms)
+                if (Intersects(room, other)) return false;
+            if (RingRoom is Room ring && Intersects(room, ring)) return false;
+            foreach (FreightLink link in freight)
+                if (link.Fold is Room fold && Intersects(room, fold)) return false;
+            return true;
         }
+
+        private static bool Intersects(Room a, Room b)
+        {
+            if (!Overlaps(a.PlacementVolume, b.PlacementVolume)) return false;
+            foreach (var first in a.Solids)
+            foreach (var second in b.Solids)
+                if (Overlaps(first, second)) return true;
+            return false;
+        }
+
+        private static bool Overlaps(PlacementBounds a, PlacementBounds b) =>
+            Mathf.Min(a.Max.x, b.Max.x) - Mathf.Max(a.Min.x, b.Min.x) > FitTolerance &&
+            Mathf.Min(a.Max.y, b.Max.y) - Mathf.Max(a.Min.y, b.Min.y) > FitTolerance &&
+            Mathf.Min(a.Max.z, b.Max.z) - Mathf.Max(a.Min.z, b.Min.z) > FitTolerance;
 
         private int Next(int count)
         {

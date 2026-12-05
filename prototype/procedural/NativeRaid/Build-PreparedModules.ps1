@@ -30,14 +30,7 @@ Copy-Item -Path "$PSScriptRoot/../Unity/Catalog/Editor/*.cs","$PSScriptRoot/Edit
 Copy-Item -LiteralPath "$PSScriptRoot/Generation/MobiusWalk.cs" -Destination $editorAssets
 Copy-Item -LiteralPath "$PSScriptRoot/../Catalog/Checks/CatalogChecks.cs", "$PSScriptRoot/../Unity/Editor/SceneDressing.cs" `
     -Destination $editorAssets
-Copy-Item -LiteralPath "$PSScriptRoot/Authored/Assets/Contour4.meta" -Destination $assets
-
-# Seed a clean project from the editable assets so regeneration keeps stable Unity references.
-$published = "$PSScriptRoot/Authored/Assets/Contour4/PreparedModules"
-if (!(Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $published)) {
-    Copy-Item -LiteralPath $published -Destination "$assets/Contour4" -Recurse
-    Copy-Item -LiteralPath "$published.meta" -Destination "$assets/Contour4"
-}
+& "$PSScriptRoot/Copy-AuthoredRoomAssets.ps1" -Assets $assets -PreparedOnly
 
 @{ dependencies = @{ 'com.unity.modules.physics' = '1.0.0'; 'com.unity.modules.ai' = '1.0.0' } } |
     ConvertTo-Json | Set-Content -LiteralPath "$project/Packages/manifest.json" -Encoding utf8

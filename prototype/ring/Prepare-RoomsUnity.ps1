@@ -5,13 +5,11 @@ if (Test-Path -LiteralPath $Project) { throw 'Choose a new Unity project path.' 
 $native = Join-Path $PSScriptRoot '../procedural/NativeRaid'
 $catalog = Join-Path $native '../Catalog'
 $source = Join-Path $native '../Source'
-$authored = Join-Path $native 'Authored/Assets/Contour4'
 $assets = Join-Path $Project 'Assets'
 $editor = Join-Path $assets 'Editor'
 $runtime = Join-Path $assets 'RoomCatalog'
 New-Item -ItemType Directory -Path $editor,$runtime,"$Project/Packages","$Project/ProjectSettings" -Force | Out-Null
-Copy-Item -LiteralPath $authored -Destination $assets -Recurse
-Copy-Item -LiteralPath "$authored.meta" -Destination $assets
+& "$native/Copy-AuthoredRoomAssets.ps1" -Assets $assets
 Copy-Item -LiteralPath "$native/Editor/BuildReceivingPrefab.cs","$PSScriptRoot/Editor/BuildRoomPrefabs.cs" -Destination $editor
 Copy-Item -Path "$catalog/*.cs","$source/*.cs" -Destination $runtime
 Copy-Item -LiteralPath "$native/Generation/FreightServiceRoom.cs","$native/Generation/SampleReceivingDressing.cs" -Destination $runtime

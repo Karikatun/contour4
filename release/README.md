@@ -33,6 +33,22 @@ $out = './build/l03-export'
 
 Для воспроизведения 0.3.57 сборка берёт закреплённый [roompack](contour4-l03.roompack). При контрольном экспорте Blender повторил байты каталога и всех записей roompack, кроме младших разрядов координат в `meshes.bin`. Офлайн-проверку прошли 739 сеток, 84 148 треугольников, 119 коллайдеров и 47 точек опоры для добычи. Игровая проверка с хостом и гостем остаётся отдельным этапом.
 
+## Редактировать Unity-ассеты комнат
+
+Общие исходники комнат, материалы и все Unity `.meta` находятся в [release/room-authoring/Assets/Contour4](room-authoring/Assets/Contour4). Проект сборки бандлов открывается в Unity 6000.3.17f1. Три сценария процедурной разработки берут общие ассеты из этого же каталога и в подготовленной копии подставляют [12 процедурных вариантов префабов](../prototype/procedural/NativeRaid/PrefabOverrides/PreparedModules). Сами варианты лежат вне `Assets` и используют общие `.meta`, поэтому GUID и пути импорта сохраняются. `SharedInstituteStyle` используется проектом сборки бандлов.
+
+Вносите правки в общий каталог при изменении общих ассетов. Для варианта, который меняется только в процедурном стенде, обновите соответствующий `.prefab` в `PrefabOverrides`. Запускайте подготовку в новом каталоге для проверки правок. `Build-PreparedModules.ps1` повторно использует `PreparedModules` в уже подготовленном проекте.
+
+Для проверки изменений подготовки каталогов используйте новую временную папку. Эти команды выполняют копирование ассетов и заканчиваются перед запуском Unity.
+
+~~~powershell
+./prototype/ring/Prepare-RoomsUnity.ps1 -Project "$scratch/Rooms"
+./prototype/procedural/NativeRaid/Build-PreparedModules.ps1 -Output "$scratch/Modules" -StageOnly
+./prototype/procedural/NativeRaid/Test-PreparedRaidIntegration.ps1 -Output "$scratch/Integration" -PrepareOnly
+~~~
+
+Сравните относительные пути и SHA-256 файлов внутри `Assets/Contour4`, включая `.meta`, со снимком из [6c889e4](https://github.com/Karikatun/contour4/tree/6c889e40a3535e05702d4992ddbeda84dcf53ba5/prototype/procedural/NativeRaid/Authored/Assets). Для `Rooms` и `Integration` ожидаются `Rooms` и `PreparedModules` целиком. Для `Modules` ожидается только `PreparedModules`. Родительский `Assets/Contour4.meta` должен совпадать в `Rooms` и `Modules`. Интеграционный стенд оставляет его создание редактору Unity. Пути `Assets` находятся в `Rooms`, `Modules/Unity` и `Integration/Unity` соответственно.
+
 ## Историческая инструкция для 0.3.9
 
 Команды и замеры ниже относятся к [дереву 0.3.9](https://github.com/Karikatun/contour4/tree/08da17f4b0326756a499a4c2a63c144dc28924df).

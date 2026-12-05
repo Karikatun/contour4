@@ -1,13 +1,15 @@
 param(
     [string] $Unity = 'C:/Program Files/Unity/Hub/Editor/6000.3.17f1/Editor/Unity.exe',
-    [Parameter(Mandatory)] [string] $Output
+    [Parameter(Mandatory)] [string] $Output,
+    [switch] $PrepareOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $outPath = [IO.Path]::GetFullPath($Output)
 & "$PSScriptRoot/Test-NativeRaid.ps1" -Unity $Unity -Output $outPath -PrepareOnly
 $project = Join-Path $outPath 'Unity'
-Copy-Item -LiteralPath "$PSScriptRoot/Authored/Assets/Contour4" -Destination "$project/Assets" -Recurse -Force
+& "$PSScriptRoot/Copy-AuthoredRoomAssets.ps1" -Assets "$project/Assets" -SkipContour4Meta
+if ($PrepareOnly) { return }
 
 $log = Join-Path $outPath 'prepared-integration.log'
 $args = @('-batchmode', '-nographics', '-quit', '-projectPath', ('"' + $project + '"'),

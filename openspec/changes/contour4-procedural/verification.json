@@ -94,19 +94,19 @@
       "redistributionAllowed": true
     },
     {
-      "path": "prototype/procedural/NativeRaid/Authored/Assets/Contour4/Rooms/Materials/SurfaceTextures/painted_plaster_wall_diff_1k.jpg",
+      "path": "release/room-authoring/Assets/Contour4/Rooms/Materials/SurfaceTextures/painted_plaster_wall_diff_1k.jpg",
       "source": "https://polyhaven.com/a/painted_plaster_wall",
       "license": "CC0 1.0",
       "redistributionAllowed": true
     },
     {
-      "path": "prototype/procedural/NativeRaid/Authored/Assets/Contour4/Rooms/Materials/SurfaceTextures/concrete_floor_worn_001_diff_1k.jpg",
+      "path": "release/room-authoring/Assets/Contour4/Rooms/Materials/SurfaceTextures/concrete_floor_worn_001_diff_1k.jpg",
       "source": "https://polyhaven.com/a/concrete_floor_worn_001",
       "license": "CC0 1.0",
       "redistributionAllowed": true
     },
     {
-      "path": "prototype/procedural/NativeRaid/Authored/Assets/Contour4/Rooms/Materials/SurfaceTextures/green_metal_rust_diff_1k.jpg",
+      "path": "release/room-authoring/Assets/Contour4/Rooms/Materials/SurfaceTextures/green_metal_rust_diff_1k.jpg",
       "source": "https://polyhaven.com/a/green_metal_rust",
       "license": "CC0 1.0",
       "redistributionAllowed": true
